@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 248" width="1200" height="248" role="img" aria-labelledby="t d">
+  <title id="t">Export Complete Gemini Sessions With 1-Click Privacy Scrub</title>
+  <desc id="d">Captures full chats, Task-mode thinking steps, images, and Canvas chips into dark-first HTML, print-ready PDF, or JSON.</desc>
+  <defs>
+    <pattern id="g-dark" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#30363d" stroke-width="0.65" stroke-opacity="0.45"/>
+    </pattern>
+  </defs>
+  <rect width="1200" height="248" rx="12" fill="#0d1117"/>
+  <rect width="1200" height="248" rx="12" fill="url(#g-dark)"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="246.5" rx="11.25" fill="none" stroke="#30363d" stroke-width="1.5"/>
+  <text x="40" y="38" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12" font-weight="600" fill="#58a6ff" letter-spacing="1.2">GEMINI FULL SESSION EXPORTER · v1.4.0</text>
+  <text x="40" y="72" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="27" font-weight="700" fill="#e6edf3" letter-spacing="-0.4">Export Complete Gemini Sessions With 1-Click Privacy Scrub</text>
+  <text x="40" y="96" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="14.5" fill="#9198a1">Captures full chats, Task-mode thinking steps, images, and Canvas chips into dark-first HTML, print-ready PDF, or JSON.</text>
+  
+  <g transform="translate(40.0, 116)">
+    <rect x="0" y="0" width="259.0" height="104" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+    <rect x="0" y="0" width="259.0" height="4" rx="2" fill="#58a6ff"/>
+    <text x="16" y="28" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="600" fill="#58a6ff">01 · CAPTURE</text>
+    <text x="16" y="51" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="15" font-weight="700" fill="#e6edf3">Full Gemini DOM</text>
+    <text x="16" y="72" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12.5" fill="#9198a1">Reads turns, thoughts,</text>
+    <text x="16" y="90" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12.5" fill="#9198a1">images &amp; Canvas chips.</text>
+  </g>
+  <line x1="304.0" y1="168" x2="321.0" y2="168" stroke="#58a6ff" stroke-width="2" stroke-linecap="round"/>
+  <polygon points="321.0,163 328.0,168 321.0,173" fill="#58a6ff"/>
+  <g transform="translate(327.0, 116)">
+    <rect x="0" y="0" width="259.0" height="104" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+    <rect x="0" y="0" width="259.0" height="4" rx="2" fill="#3fb950"/>
+    <text x="16" y="28" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="600" fill="#3fb950">02 · SCRUB</text>
+    <text x="16" y="51" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="15" font-weight="700" fill="#e6edf3">Clean Toggle</text>
+    <text x="16" y="72" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12.5" fill="#9198a1">Masks emails, paths, IPs,</text>
+    <text x="16" y="90" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12.5" fill="#9198a1">API tokens &amp; custom terms.</text>
+  </g>
+  <line x1="591.0" y1="168" x2="608.0" y2="168" stroke="#58a6ff" stroke-width="2" stroke-linecap="round"/>
+  <polygon points="608.0,163 615.0,168 608.0,173" fill="#58a6ff"/>
+  <g transform="translate(614.0, 116)">
+    <rect x="0" y="0" width="259.0" height="104" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+    <rect x="0" y="0" width="259.0" height="4" rx="2" fill="#d29922"/>
+    <text x="16" y="28" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="600" fill="#d29922">03 · EXPORT</text>
+    <text x="16" y="51" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="15" font-weight="700" fill="#e6edf3">HTML / PDF / JSON</text>
+    <text x="16" y="72" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12.5" fill="#9198a1">65ch dark-first reader +</text>
+    <text x="16" y="90" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12.5" fill="#9198a1">grayscale-safe Light Print.</text>
+  </g>
+  <line x1="878.0" y1="168" x2="895.0" y2="168" stroke="#58a6ff" stroke-width="2" stroke-linecap="round"/>
+  <polygon points="895.0,163 902.0,168 895.0,173" fill="#58a6ff"/>
+  <g transform="translate(901.0, 116)">
+    <rect x="0" y="0" width="259.0" height="104" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1.2"/>
+    <rect x="0" y="0" width="259.0" height="4" rx="2" fill="#a371f7"/>
+    <text x="16" y="28" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="600" fill="#a371f7">04 · ERGONOMICS</text>
+    <text x="16" y="51" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="15" font-weight="700" fill="#e6edf3">WCAG 2.2 AA HUD</text>
+    <text x="16" y="72" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12.5" fill="#9198a1">Draggable Shadow DOM bar,</text>
+    <text x="16" y="90" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12.5" fill="#9198a1">touch &amp; keyboard ready.</text>
+  </g>
+</svg>
