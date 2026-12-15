@@ -19,7 +19,7 @@ Save any Google Gemini conversation in full—including Task-mode thinking steps
 
 1. Install [Tampermonkey](https://www.tampermonkey.net/) or [Violentmonkey](https://violentmonkey.github.io/).
 2. Open the raw script link for 1-click install with automatic updates:
-   - **[Install Gemini Full Session Exporter (`v1.4.0`)](https://raw.githubusercontent.com/kalgsto/Gemini-Full-Session-Exporter/main/gemini-full-session-exporter.user.js)**
+   - **[Install Gemini Full Session Exporter (`v1.4.0`)](https://raw.githubusercontent.com/RealFearTheReaper/Gemini-Full-Session-Exporter/main/gemini-full-session-exporter.user.js)**
 3. Open any Google Gemini conversation and use the floating toolbar.
 
 ## Keyboard Shortcuts (Exported HTML Archive)

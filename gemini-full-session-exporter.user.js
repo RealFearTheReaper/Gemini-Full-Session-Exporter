@@ -16,10 +16,10 @@
 // @connect      google.com
 // @connect      *
 // @license      MIT
-// @homepageURL  https://github.com/kalgsto/Gemini-Full-Session-Exporter
-// @supportURL   https://github.com/kalgsto/Gemini-Full-Session-Exporter/issues
-// @updateURL    https://raw.githubusercontent.com/kalgsto/Gemini-Full-Session-Exporter/main/gemini-full-session-exporter.user.js
-// @downloadURL  https://raw.githubusercontent.com/kalgsto/Gemini-Full-Session-Exporter/main/gemini-full-session-exporter.user.js
+// @homepageURL  https://github.com/RealFearTheReaper/Gemini-Full-Session-Exporter
+// @supportURL   https://github.com/RealFearTheReaper/Gemini-Full-Session-Exporter/issues
+// @updateURL    https://raw.githubusercontent.com/RealFearTheReaper/Gemini-Full-Session-Exporter/main/gemini-full-session-exporter.user.js
+// @downloadURL  https://raw.githubusercontent.com/RealFearTheReaper/Gemini-Full-Session-Exporter/main/gemini-full-session-exporter.user.js
 // @run-at       document-idle
 // ==/UserScript==
 
