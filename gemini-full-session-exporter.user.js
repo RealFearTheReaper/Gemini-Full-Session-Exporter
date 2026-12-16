@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Full Session Exporter (HTML / PDF / JSON + Clean-Room Handoff)
 // @namespace    local.gemini.full.exporter
-// @version      1.6.0
+// @version      1.6.1
 // @description  Export full Gemini sessions as dark-first offline HTML, low-density PDF, JSON, or a 1-click hosted Share Link (BYO endpoint) with Privacy Scrub, plus a live session-depth meter and 1-click Clean-Room Handoff launcher.
 // @author       FearTheReaper
 // @license      MIT
@@ -37,6 +37,7 @@
   const PENDING_HANDOFF_KEY = 'vm_gemini_pending_handoff_v1';
   const SHARE_ENDPOINT_KEY = 'vm_gemini_share_endpoint_v1';
   const SHARE_TOKEN_KEY = 'vm_gemini_share_token_v1';
+  const SHARE_TTL_KEY = 'vm_gemini_share_ttl_v1';
   const HANDOFF_TTL_MS = 5 * 60 * 1000;
 
   const VIEWPORT_MARGIN = 8;
@@ -2660,36 +2661,48 @@
     });
   }
 
+  function normalizeShareTtl(raw) {
+    const n = Number(raw);
+    if (n === 0 || n === 1 || n === 7 || n === 30) return n;
+    return 7;
+  }
+
   function loadShareConfig() {
     let endpoint = '';
     let token = '';
+    let ttlDays = 7;
     try {
       if (typeof GM_getValue === 'function') {
         endpoint = String(GM_getValue(SHARE_ENDPOINT_KEY, '') || '').trim().replace(/\/+$/, '');
         token = String(GM_getValue(SHARE_TOKEN_KEY, '') || '').trim();
+        ttlDays = normalizeShareTtl(GM_getValue(SHARE_TTL_KEY, 7));
       }
     } catch { /* ignore */ }
-    return { endpoint, token };
+    return { endpoint, token, ttlDays };
   }
 
-  function saveShareConfig(endpoint, token) {
+  function saveShareConfig(endpoint, token, ttlDays) {
     const cleanUrl = String(endpoint || '').trim().replace(/\/+$/, '');
     const cleanTok = String(token || '').trim();
+    const cleanTtl = normalizeShareTtl(ttlDays);
     try {
       if (typeof GM_setValue === 'function') {
         GM_setValue(SHARE_ENDPOINT_KEY, cleanUrl);
         GM_setValue(SHARE_TOKEN_KEY, cleanTok);
+        GM_setValue(SHARE_TTL_KEY, cleanTtl);
       }
     } catch { /* ignore */ }
   }
 
-  function uploadHtmlShare(htmlContent, endpoint, token) {
+  function uploadHtmlShare(htmlContent, endpoint, token, ttlDays = 7) {
     return new Promise((resolve, reject) => {
       if (typeof GM_xmlhttpRequest !== 'function') {
         reject(new Error('GM_xmlhttpRequest is unavailable in this userscript manager.'));
         return;
       }
-      const targetUrl = endpoint.endsWith('/api/share') ? endpoint : `${endpoint}/api/share`;
+      const baseShare = endpoint.endsWith('/api/share') ? endpoint : `${endpoint}/api/share`;
+      const sep = baseShare.includes('?') ? '&' : '?';
+      const targetUrl = `${baseShare}${sep}ttl_days=${encodeURIComponent(String(normalizeShareTtl(ttlDays)))}`;
       GM_xmlhttpRequest({
         method: 'POST',
         url: targetUrl,
@@ -2788,10 +2801,11 @@
         setStatus('Building HTML archive…');
         const html = buildStandaloneHtml(session, prefs);
         const cfg = loadShareConfig();
-        setStatus('Uploading share link…');
-        const res = await uploadHtmlShare(html, cfg.endpoint, cfg.token);
+        const ttlLabel = cfg.ttlDays === 0 ? 'Never' : `${cfg.ttlDays}d`;
+        setStatus(`Uploading share link (${ttlLabel})…`);
+        const res = await uploadHtmlShare(html, cfg.endpoint, cfg.token, cfg.ttlDays);
         const copied = await copyTextToClipboard(res.url);
-        setStatus(`${copied ? 'Link copied!' : 'Link ready'} (${s.userTurns}U · ${s.modelTurns}G${scrubSuffix})`);
+        setStatus(`${copied ? 'Link copied' : 'Link ready'} (${ttlLabel}) · ${s.userTurns}U · ${s.modelTurns}G${scrubSuffix}`);
         uiApi?.showFallbackAction('Open Link', () => {
           window.open(res.url, '_blank', 'noopener,noreferrer');
         }, 'Open your hosted HTML share link in a new tab');
@@ -3619,14 +3633,39 @@
     shareTokInput.className = 'text-input';
     shareTokInput.placeholder = 'Paste upload_token from config.json';
     shareTokInput.autocomplete = 'off';
+    const shareTtlLbl = document.createElement('span');
+    shareTtlLbl.className = 'pop-label';
+    shareTtlLbl.style.marginTop = '8px';
+    shareTtlLbl.textContent = 'Share Expiry';
+    const ttlRow = document.createElement('div');
+    ttlRow.className = 'seg-row';
+    const ttlOptions = [
+      { days: 1, label: '1d', tip: 'Self-destruct after 1 day' },
+      { days: 7, label: '7d', tip: 'Self-destruct after 7 days (default)' },
+      { days: 30, label: '30d', tip: 'Self-destruct after 30 days' },
+      { days: 0, label: 'Never', tip: 'Keep permanently until manually deleted' },
+    ];
+    const ttlButtons = ttlOptions.map((opt) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'seg-btn';
+      b.textContent = opt.label;
+      b.dataset.ttlDays = String(opt.days);
+      b.setAttribute('data-tip', opt.tip);
+      b.setAttribute('aria-pressed', 'false');
+      ttlRow.appendChild(b);
+      return b;
+    });
     const shareHelper = document.createElement('div');
     shareHelper.className = 'helper';
-    shareHelper.textContent = 'Stored locally in Tampermonkey (never synced to GitHub). Clicking Share uploads the HTML to POST /api/share and copies the link.';
+    shareHelper.textContent = 'Stored locally in Tampermonkey (never synced to GitHub). Clicking Share uploads the HTML to POST /api/share with the chosen expiry and copies the link.';
     secShare.appendChild(lblShare);
     secShare.appendChild(shareUrlLbl);
     secShare.appendChild(shareUrlInput);
     secShare.appendChild(shareTokLbl);
     secShare.appendChild(shareTokInput);
+    secShare.appendChild(shareTtlLbl);
+    secShare.appendChild(ttlRow);
     secShare.appendChild(shareHelper);
 
     popover.appendChild(popHead);
@@ -3802,6 +3841,11 @@
       const shareCfg = loadShareConfig();
       if (shareUrlInput.value !== shareCfg.endpoint) shareUrlInput.value = shareCfg.endpoint;
       if (shareTokInput.value !== shareCfg.token) shareTokInput.value = shareCfg.token;
+      ttlButtons.forEach((b) => {
+        b.setAttribute('aria-pressed', Number(b.dataset.ttlDays) === shareCfg.ttlDays ? 'true' : 'false');
+      });
+      const expDesc = shareCfg.ttlDays === 0 ? 'permanent' : `expires in ${shareCfg.ttlDays}d`;
+      shareBtn.setAttribute('data-tip', `Upload standalone HTML to your share endpoint and copy a 1-click link (${expDesc})`);
       refreshHandoffMeter();
     }
     syncPrefsUI();
@@ -3841,11 +3885,19 @@
       if (!prefs.showHandoffBtn) closeHandoffMenu(false);
       syncPrefsUI();
     });
-    const persistShareInputs = () => {
-      saveShareConfig(shareUrlInput.value, shareTokInput.value);
+    const persistShareInputs = (overrideTtl) => {
+      const currentTtl = overrideTtl !== undefined ? overrideTtl : loadShareConfig().ttlDays;
+      saveShareConfig(shareUrlInput.value, shareTokInput.value, currentTtl);
     };
-    shareUrlInput.addEventListener('input', persistShareInputs);
-    shareTokInput.addEventListener('input', persistShareInputs);
+    shareUrlInput.addEventListener('input', () => persistShareInputs());
+    shareTokInput.addEventListener('input', () => persistShareInputs());
+    ttlButtons.forEach((b) => {
+      b.addEventListener('click', () => {
+        const chosen = Number(b.dataset.ttlDays);
+        persistShareInputs(chosen);
+        syncPrefsUI();
+      });
+    });
     turnInput.addEventListener('change', () => {
       const v = Math.min(100, Math.max(4, Math.round(Number(turnInput.value) || DEFAULT_PREFS.handoffTurnThreshold)));
       prefs.handoffTurnThreshold = v;

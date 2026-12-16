@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented in this file.
 
+## [v1.6.1] - 2026-12-16
+
+### Added
+- 1-tap **Share Expiry** pill bar (1d | 7d | 30d | Never) in Export Settings under HTML Share Endpoint, persisted in local Tampermonkey storage and sent as ttl_days on POST /api/share.
+- Live expiry badge in the Share button tooltip and post-upload status confirmation.
 ## [v1.6.0] - 2026-12-16
 
 ### Added
