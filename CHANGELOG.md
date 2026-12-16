@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [v1.5.0] - 2026-12-15
+
+### Added
+- Live **Session Depth Meter & 1-Click Clean-Room Handoff** (`Handoff` toolbar button + settings controls):
+  - Displays turn count (`Handoff · Nt`) and switches to amber soft-nudge at configurable turn (`15` default) or character (`60k`) thresholds before compaction degrades accuracy.
+  - Quick menu offering **1. Ask Gemini to Draft Handoff** (inserts structured `[CLEAN-ROOM HANDOFF]` prompt into composer) and **2. Instant Snapshot -> Open Fresh Chat**.
+  - Automatic emerald **Handoff Ready** detection on `[CLEAN-ROOM HANDOFF]` code blocks with 1-click new-tab launch (`GM_setValue` / `localStorage` handoff, `/u/<N>/app` multi-account preservation, automatic Quill `rich-textarea` pre-fill, one-time storage clear, and `history.replaceState` URL cleanup).
+
+### Fixed
+- Fixed `buildInstantDomSnapshotPrompt()` calling undefined `scrubString()` instead of `scrubText()` when Privacy Scrub (`Clean`) is active.
+- Enlarged `.drag-handle` width under `@media (pointer: coarse)` from `34px` to `44px` so every touch target satisfies `>= 44x44px`.
+- Switched Shadow DOM tooltip listeners to `pointerover`/`pointerout`, moved `Escape` dismissal to `document`, and suppressed toolbar tooltips whenever a popover is open so tooltips never obscure popover buttons.
+- Raised `.popover` opacity to `0.98` for crisp legibility over bright chat bubbles.
+
 ## [v1.4.0] - 2026-12-06
 
 ### Added

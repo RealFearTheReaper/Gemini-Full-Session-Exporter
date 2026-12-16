@@ -1,8 +1,14 @@
 // ==UserScript==
-// @name         Gemini Full Session Exporter (HTML / PDF / JSON)
+// @name         Gemini Full Session Exporter (HTML / PDF / JSON + Clean-Room Handoff)
 // @namespace    local.gemini.full.exporter
-// @version      1.4.0
-// @description  Export full Gemini sessions as dark-first, low-density offline HTML, screen-dark or grayscale-print PDF, or JSON, with 1-click Privacy Scrub, draggable/touch-hold toolbar, mobile responsiveness, and WCAG 2.2 AA accessibility.
+// @version      1.5.0
+// @description  Export full Gemini sessions as dark-first offline HTML, low-density PDF, or JSON with 1-click Privacy Scrub, plus a live session-depth meter and 1-click Clean-Room Handoff launcher that opens and pre-fills a fresh Gemini chat tab before context compaction degrades quality.
+// @author       FearTheReaper
+// @license      MIT
+// @homepageURL  https://github.com/RealFearTheReaper/Gemini-Full-Session-Exporter
+// @supportURL   https://github.com/RealFearTheReaper/Gemini-Full-Session-Exporter/issues
+// @updateURL    https://raw.githubusercontent.com/RealFearTheReaper/Gemini-Full-Session-Exporter/main/gemini-full-session-exporter.user.js
+// @downloadURL  https://raw.githubusercontent.com/RealFearTheReaper/Gemini-Full-Session-Exporter/main/gemini-full-session-exporter.user.js
 // @match        https://gemini.google.com/app*
 // @match        https://gemini.google.com/u/*/app*
 // @match        https://gemini.google.com/gem/*
@@ -11,15 +17,13 @@
 // @match        https://gemini.google.com/u/*/share/*
 // @grant        GM_registerMenuCommand
 // @grant        GM_xmlhttpRequest
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_deleteValue
 // @connect      googleusercontent.com
 // @connect      ggpht.com
 // @connect      google.com
 // @connect      *
-// @license      MIT
-// @homepageURL  https://github.com/RealFearTheReaper/Gemini-Full-Session-Exporter
-// @supportURL   https://github.com/RealFearTheReaper/Gemini-Full-Session-Exporter/issues
-// @updateURL    https://raw.githubusercontent.com/RealFearTheReaper/Gemini-Full-Session-Exporter/main/gemini-full-session-exporter.user.js
-// @downloadURL  https://raw.githubusercontent.com/RealFearTheReaper/Gemini-Full-Session-Exporter/main/gemini-full-session-exporter.user.js
 // @run-at       document-idle
 // ==/UserScript==
 
@@ -30,6 +34,8 @@
   const STORAGE_COLLAPSED_KEY = 'vm_gemini_full_export_collapsed';
   const STORAGE_POS_KEY = 'vm_gemini_full_export_pos_v1';
   const STORAGE_PREFS_KEY = 'vm_gemini_full_export_prefs_v1';
+  const PENDING_HANDOFF_KEY = 'vm_gemini_pending_handoff_v1';
+  const HANDOFF_TTL_MS = 5 * 60 * 1000;
 
   const VIEWPORT_MARGIN = 8;
   const MOUSE_DRAG_THRESHOLD_PX = 6;
@@ -42,6 +48,9 @@
     scrubTimestamps: true,
     customRedactions: '',
     pdfTheme: 'dark', // 'dark' (default screen/Discord) | 'light' (grayscale/black-toner print)
+    showHandoffBtn: true,
+    handoffTurnThreshold: 15,
+    handoffCharThreshold: 60000,
   };
 
   let isExporting = false;
@@ -88,6 +97,13 @@
         scrubTimestamps: parsed.scrubTimestamps !== false,
         customRedactions: typeof parsed.customRedactions === 'string' ? parsed.customRedactions : '',
         pdfTheme: parsed.pdfTheme === 'light' ? 'light' : 'dark',
+        showHandoffBtn: parsed.showHandoffBtn !== false,
+        handoffTurnThreshold: Number.isFinite(Number(parsed.handoffTurnThreshold))
+          ? Math.min(100, Math.max(4, Math.round(Number(parsed.handoffTurnThreshold))))
+          : DEFAULT_PREFS.handoffTurnThreshold,
+        handoffCharThreshold: Number.isFinite(Number(parsed.handoffCharThreshold))
+          ? Math.min(500000, Math.max(10000, Math.round(Number(parsed.handoffCharThreshold))))
+          : DEFAULT_PREFS.handoffCharThreshold,
       };
     } catch {
       return { ...DEFAULT_PREFS };
@@ -2719,6 +2735,268 @@
   }
 
   // =========================================================================
+  // 11B. Session Depth Meter & 1-Click Clean-Room Handoff Engine (v1.5.0)
+  // =========================================================================
+
+  const HANDOFF_REQUEST_PROMPT = [
+    'Prepare a self-contained Clean-Room Handoff so I can continue this work in a fresh session without compaction drift.',
+    'Output a single fenced `text` code block starting on line 1 with `[CLEAN-ROOM HANDOFF]` covering:',
+    '1. Objective (1-2 sentences)',
+    '2. Verified State & Settled Decisions (exact figures, IDs, and choices not to re-litigate)',
+    '3. Active Files / Staged Specs (exact paths or URLs)',
+    '4. Governing Skills & Rules to Load on Turn 1',
+    '5. Immediate Next Action',
+  ].join('\n');
+
+  function writePendingHandoff(payload) {
+    const raw = JSON.stringify(payload);
+    try {
+      if (typeof GM_setValue === 'function') GM_setValue(PENDING_HANDOFF_KEY, raw);
+    } catch { /* ignore */ }
+    safeStorageSet(PENDING_HANDOFF_KEY, raw);
+  }
+
+  function readPendingHandoff() {
+    let raw = null;
+    try {
+      if (typeof GM_getValue === 'function') raw = GM_getValue(PENDING_HANDOFF_KEY, null);
+    } catch { /* ignore */ }
+    if (!raw) raw = safeStorageGet(PENDING_HANDOFF_KEY);
+    if (!raw) return null;
+    try {
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      if (!parsed || typeof parsed.prompt !== 'string' || !parsed.prompt.trim()) return null;
+      if (typeof parsed.createdAt !== 'number' || (Date.now() - parsed.createdAt) > HANDOFF_TTL_MS) {
+        clearPendingHandoff();
+        return null;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  function clearPendingHandoff() {
+    try {
+      if (typeof GM_deleteValue === 'function') GM_deleteValue(PENDING_HANDOFF_KEY);
+    } catch { /* ignore */ }
+    safeStorageRemove(PENDING_HANDOFF_KEY);
+  }
+
+  async function copyTextToClipboard(text) {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch { /* fallback below */ }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      Object.assign(ta.style, { position: 'fixed', top: '-9999px', left: '-9999px', opacity: '0' });
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return Boolean(ok);
+    } catch {
+      return false;
+    }
+  }
+
+  function resolveNewChatUrl() {
+    const m = window.location.pathname.match(/^\/u\/(\d+)\//);
+    const prefix = m ? `/u/${m[1]}` : '';
+    return `${window.location.origin}${prefix}/app?vm_handoff=1`;
+  }
+
+  function findGeminiComposer() {
+    const candidates = queryAllDeep(
+      document,
+      'rich-textarea .ql-editor[contenteditable="true"], rich-textarea [contenteditable="true"], div[role="textbox"][contenteditable="true"], textarea[aria-label], textarea'
+    );
+    for (const el of candidates) {
+      if (el.closest && el.closest(`#${UI_ID}`)) continue;
+      const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
+      if (rect.width > 40 && rect.height > 12) return el;
+    }
+    return candidates.find(el => !(el.closest && el.closest(`#${UI_ID}`))) || null;
+  }
+
+  function populateGeminiComposer(el, text) {
+    if (!el) return false;
+    const tag = (el.tagName || '').toLowerCase();
+    el.focus();
+    if (tag === 'textarea' || tag === 'input') {
+      el.value = text;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    }
+    try {
+      const sel = window.getSelection();
+      if (sel) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      const inserted = typeof document.execCommand === 'function'
+        ? document.execCommand('insertText', false, text)
+        : false;
+      if (inserted && cleanText(el.textContent || '').length >= Math.min(12, text.trim().length)) {
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+        return true;
+      }
+    } catch { /* fallback below */ }
+
+    while (el.firstChild) el.removeChild(el.firstChild);
+    const lines = text.split('\n');
+    for (const line of lines) {
+      const p = document.createElement('p');
+      if (line) p.textContent = line;
+      else p.appendChild(document.createElement('br'));
+      el.appendChild(p);
+    }
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+    return true;
+  }
+
+  function measureLiveSessionState() {
+    const isSharePage = /\/share\//.test(window.location.pathname);
+    const userNodes = filterOutNested(queryAllDeep(document, 'user-query'));
+    const modelNodes = filterOutNested(queryAllDeep(document, 'model-response, response-container'));
+    let charCount = 0;
+    for (const n of userNodes) charCount += (n.textContent || '').length;
+    for (const n of modelNodes) charCount += (n.textContent || '').length;
+
+    let detectedHandoff = '';
+    const recentModels = modelNodes.slice(-2).reverse();
+    for (const mNode of recentModels) {
+      const codeBlocks = queryAllDeep(mNode, 'pre code, pre, code-block');
+      for (const cb of codeBlocks) {
+        const raw = (cb.innerText || cb.textContent || '').trim();
+        if (/^\[CLEAN-ROOM HANDOFF\]/i.test(raw) && raw.length >= 40) {
+          detectedHandoff = raw;
+          break;
+        }
+      }
+      if (detectedHandoff) break;
+    }
+
+    return {
+      isSharePage,
+      userTurns: userNodes.length,
+      modelTurns: modelNodes.length,
+      charCount,
+      detectedHandoff,
+    };
+  }
+
+  function buildInstantDomSnapshotPrompt() {
+    const prefs = loadPrefs();
+    const rules = prefs.privacyScrub ? buildScrubRules(prefs.customRedactions) : [];
+    const counter = { redactions: 0 };
+    const maybeScrub = s => (prefs.privacyScrub ? scrubText(s, rules, counter) : s);
+
+    const title = maybeScrub(
+      (document.title || 'Gemini Session')
+        .replace(/\s*[-|–—]\s*Google Gemini.*$/i, '')
+        .replace(/^\s*Gemini\s*[-|–—]?\s*/i, '')
+        .trim() || 'Gemini Session'
+    );
+    const userNodes = filterOutNested(queryAllDeep(document, 'user-query'));
+    const modelNodes = filterOutNested(queryAllDeep(document, 'model-response, response-container'));
+
+    const grabText = (node, maxLen) => {
+      if (!node) return '';
+      const raw = cleanText((node.innerText || node.textContent || '').replace(/^You said\s*/i, ''));
+      const cleaned = maybeScrub(raw);
+      return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen).trimEnd()}…` : cleaned;
+    };
+
+    const initialGoal = grabText(userNodes[0], 700) || '(See recent context below)';
+    const latestUser = userNodes.length > 1 ? grabText(userNodes[userNodes.length - 1], 900) : '';
+    const latestModel = grabText(modelNodes[modelNodes.length - 1], 1800);
+
+    const parts = [
+      '[CLEAN-ROOM HANDOFF]',
+      `Prior Session: ${title} (${userNodes.length} user ${userNodes.length === 1 ? 'turn' : 'turns'} - moved to a fresh clean-room session to prevent context-compaction drift)`,
+      '',
+      'Initial Goal:',
+      initialGoal,
+    ];
+    if (latestUser) {
+      parts.push('', 'Most Recent User Request:', latestUser);
+    }
+    if (latestModel) {
+      parts.push('', 'Latest Verified Assistant Output / State:', latestModel);
+    }
+    parts.push(
+      '',
+      'Resume Instructions:',
+      '- Treat this as a clean cold-start continuation: re-read any referenced skills, memories, or staged files in full before editing persistent files or emitting structured handoffs.',
+      '- Confirm the active state briefly and continue from the latest step above.'
+    );
+    return parts.join('\n');
+  }
+
+  async function launchHandoffToNewTab(promptText) {
+    const cleanPrompt = (promptText || '').trim();
+    if (!cleanPrompt) return;
+    await copyTextToClipboard(cleanPrompt);
+    writePendingHandoff({
+      prompt: cleanPrompt,
+      createdAt: Date.now(),
+      sourceUrl: window.location.href,
+    });
+    const targetUrl = resolveNewChatUrl();
+    const win = window.open(targetUrl, '_blank');
+    if (!win) {
+      uiApi?.setStatus('Popup blocked - handoff copied', true);
+    } else {
+      uiApi?.setStatus('Opened fresh chat & copied handoff');
+      setTimeout(() => { if (!isExporting) uiApi?.setStatus(''); }, 3200);
+    }
+  }
+
+  function tryConsumeIncomingHandoff() {
+    if (!window.location.search.includes('vm_handoff=1')) return;
+    const pending = readPendingHandoff();
+    // Clean query param immediately so reloads never double-paste
+    try {
+      const cleanUrl = new URL(window.location.href);
+      cleanUrl.searchParams.delete('vm_handoff');
+      window.history.replaceState(null, '', cleanUrl.toString());
+    } catch { /* ignore */ }
+
+    if (!pending) return;
+
+    let attempts = 0;
+    const maxAttempts = 55; // ~8.25s
+    const timer = setInterval(() => {
+      attempts++;
+      const composer = findGeminiComposer();
+      if (composer) {
+        clearInterval(timer);
+        clearPendingHandoff();
+        const ok = populateGeminiComposer(composer, pending.prompt);
+        if (ok) {
+          uiApi?.setStatus('Handoff pre-filled - press Enter');
+          setTimeout(() => { if (!isExporting) uiApi?.setStatus(''); }, 6000);
+        } else {
+          uiApi?.setStatus('Handoff copied - press Ctrl+V', false);
+        }
+      } else if (attempts >= maxAttempts) {
+        clearInterval(timer);
+        clearPendingHandoff();
+        uiApi?.setStatus('Handoff copied - press Ctrl+V', false);
+      }
+    }, 150);
+  }
+
+  // =========================================================================
   // 12. Floating Control Bar UI (Shadow DOM, Draggable, Privacy Toggle + Settings)
   // =========================================================================
 
@@ -2873,6 +3151,46 @@
       }
       .btn-icon { padding: 6px 8px; font-size: 13.5px; }
       .btn-fallback { background: oklch(0.48 0.15 150); border-color: oklch(0.62 0.15 150); }
+      .btn-handoff { font-variant-numeric: tabular-nums; }
+      .btn-handoff[data-state="warn"] {
+        background: oklch(0.32 0.08 75);
+        border-color: oklch(0.72 0.15 75);
+        color: oklch(0.97 0.02 80);
+      }
+      .btn-handoff[data-state="warn"]:hover:not(:disabled) {
+        background: oklch(0.37 0.09 75);
+        border-color: oklch(0.80 0.16 75);
+      }
+      .btn-handoff[data-state="ready"] {
+        background: oklch(0.40 0.13 158);
+        border-color: oklch(0.72 0.16 158);
+        color: oklch(0.98 0.01 158);
+      }
+      .btn-handoff[data-state="ready"]:hover:not(:disabled) {
+        background: oklch(0.45 0.14 158);
+        border-color: oklch(0.78 0.16 158);
+      }
+      .handoff-actions { display: flex; flex-direction: column; gap: 7px; }
+      .handoff-action-btn {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 2px;
+        width: 100%;
+        padding: 8px 10px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--text);
+        font-family: inherit;
+        text-align: left;
+        cursor: pointer;
+        transition: background 120ms ease-out, border-color 120ms ease-out;
+      }
+      .handoff-action-btn:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+      .handoff-action-btn:focus-visible { outline: 2px solid var(--border-strong); outline-offset: 2px; }
+      .handoff-action-title { font-size: 12.5px; font-weight: 650; }
+      .handoff-action-sub { font-size: 11.5px; color: var(--text-muted); line-height: 1.35; }
 
       /* Settings Popover */
       .popover {
@@ -2882,7 +3200,7 @@
         max-width: calc(100vw - 16px);
         padding: 14px;
         border-radius: 12px;
-        background: var(--bg);
+        background: oklch(0.18 0.016 255 / 0.98);
         backdrop-filter: blur(14px);
         -webkit-backdrop-filter: blur(14px);
         border: 1px solid var(--border);
@@ -2986,7 +3304,7 @@
 
       @media (pointer: coarse) {
         .btn, .seg-btn { min-height: 44px; min-width: 44px; padding: 10px 12px; font-size: 13px; }
-        .drag-handle { width: 34px; height: 44px; }
+        .drag-handle { width: 44px; height: 44px; }
         .check-row { min-height: 36px; }
       }
       @media (prefers-reduced-motion: reduce) {
@@ -3048,6 +3366,12 @@
       tip: 'Export structured session data as JSON',
       ariaLabel: 'Export full session as JSON',
     });
+    const handoffBtn = makeBarBtn('Handoff', {
+      cls: 'btn btn-handoff',
+      tip: 'Clean-Room Handoff: start a fresh Gemini chat tab with context pre-filled before compaction degrades accuracy',
+      ariaLabel: 'Start Clean-Room Handoff in a fresh Gemini chat tab',
+    });
+    handoffBtn.setAttribute('aria-expanded', 'false');
     const settingsBtn = makeBarBtn('⚙', {
       cls: 'btn btn-icon',
       tip: 'Export settings: PDF theme and privacy scrub options',
@@ -3147,9 +3471,91 @@
     secScrub.appendChild(customInput);
     secScrub.appendChild(customHelper);
 
+    // Section 3: Clean-Room Handoff Meter
+    const secHandoff = document.createElement('div');
+    secHandoff.className = 'pop-section';
+    const lblHandoff = document.createElement('span');
+    lblHandoff.className = 'pop-label';
+    lblHandoff.textContent = 'Clean-Room Handoff Meter';
+    const chkHandoffShow = makeCheckbox('vm-show-handoff', 'Show Handoff button in toolbar');
+    const turnLbl = document.createElement('label');
+    turnLbl.className = 'pop-label';
+    turnLbl.setAttribute('for', 'vm-handoff-turns');
+    turnLbl.style.marginTop = '6px';
+    turnLbl.textContent = 'Soft-Nudge Turn Threshold';
+    const turnInput = document.createElement('input');
+    turnInput.type = 'number';
+    turnInput.id = 'vm-handoff-turns';
+    turnInput.className = 'text-input';
+    turnInput.min = '4';
+    turnInput.max = '100';
+    const turnHelper = document.createElement('div');
+    turnHelper.className = 'helper';
+    turnHelper.textContent = 'Highlights Handoff in amber at this turn count (or ~60k chars), and turns emerald automatically when Gemini outputs [CLEAN-ROOM HANDOFF].';
+    secHandoff.appendChild(lblHandoff);
+    secHandoff.appendChild(chkHandoffShow.row);
+    secHandoff.appendChild(turnLbl);
+    secHandoff.appendChild(turnInput);
+    secHandoff.appendChild(turnHelper);
+
     popover.appendChild(popHead);
     popover.appendChild(secTheme);
     popover.appendChild(secScrub);
+    popover.appendChild(secHandoff);
+
+    // --- Handoff Quick-Menu Popover (Zero innerHTML) ---
+    const handoffMenu = document.createElement('div');
+    handoffMenu.className = 'popover';
+    handoffMenu.setAttribute('role', 'dialog');
+    handoffMenu.setAttribute('aria-label', 'Clean-Room Handoff options');
+    handoffMenu.setAttribute('aria-hidden', 'true');
+
+    const hmHead = document.createElement('div');
+    hmHead.className = 'pop-head';
+    const hmTitle = document.createElement('h2');
+    hmTitle.className = 'pop-title';
+    hmTitle.textContent = 'Clean-Room Handoff';
+    const hmClose = makeBarBtn('×', { cls: 'btn btn-icon', ariaLabel: 'Close handoff menu', tip: 'Close handoff menu' });
+    hmHead.appendChild(hmTitle);
+    hmHead.appendChild(hmClose);
+
+    const hmSummary = document.createElement('div');
+    hmSummary.className = 'helper';
+    hmSummary.style.marginBottom = '10px';
+    hmSummary.textContent = 'Start a fresh session with clean context before compaction evicts active rules.';
+
+    const hmActions = document.createElement('div');
+    hmActions.className = 'handoff-actions';
+
+    const makeHandoffOption = (titleTxt, subTxt) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'handoff-action-btn';
+      const t = document.createElement('span');
+      t.className = 'handoff-action-title';
+      t.textContent = titleTxt;
+      const s = document.createElement('span');
+      s.className = 'handoff-action-sub';
+      s.textContent = subTxt;
+      b.appendChild(t);
+      b.appendChild(s);
+      return b;
+    };
+
+    const hmAskBtn = makeHandoffOption(
+      '1. Ask Gemini to Draft Handoff',
+      'Fills composer with a structured [CLEAN-ROOM HANDOFF] request; once Gemini replies, click Handoff Ready to launch.'
+    );
+    const hmInstantBtn = makeHandoffOption(
+      '2. Instant Snapshot -> Open Fresh Chat',
+      'Builds a handoff from the session goal + latest turn, copies it, and pre-fills a new Gemini tab immediately.'
+    );
+
+    hmActions.appendChild(hmAskBtn);
+    hmActions.appendChild(hmInstantBtn);
+    handoffMenu.appendChild(hmHead);
+    handoffMenu.appendChild(hmSummary);
+    handoffMenu.appendChild(hmActions);
 
     const tipEl = document.createElement('div');
     tipEl.className = 'tip';
@@ -3164,13 +3570,88 @@
     bar.appendChild(htmlBtn);
     bar.appendChild(pdfBtn);
     bar.appendChild(jsonBtn);
+    bar.appendChild(handoffBtn);
     bar.appendChild(settingsBtn);
     bar.appendChild(collapseBtn);
     shadow.appendChild(styleEl);
     shadow.appendChild(bar);
     shadow.appendChild(popover);
+    shadow.appendChild(handoffMenu);
     shadow.appendChild(tipEl);
     document.body.appendChild(host);
+
+    // --- Collapse / Expand State (declared before Handoff Meter) ---
+    let collapsed = safeStorageGet(STORAGE_COLLAPSED_KEY) === '1';
+
+    // --- Live Handoff Meter & Popover Controller ---
+    let latestHandoffState = { isSharePage: false, userTurns: 0, modelTurns: 0, charCount: 0, detectedHandoff: '' };
+
+    function positionFloatingPanel(panelEl) {
+      const bRect = bar.getBoundingClientRect();
+      const pRect = panelEl.getBoundingClientRect();
+      const gap = 8;
+      let top = bRect.top - pRect.height - gap;
+      if (top < VIEWPORT_MARGIN) top = Math.min(bRect.bottom + gap, window.innerHeight - pRect.height - VIEWPORT_MARGIN);
+      let left = bRect.right - pRect.width;
+      left = Math.max(VIEWPORT_MARGIN, Math.min(left, window.innerWidth - pRect.width - VIEWPORT_MARGIN));
+      panelEl.style.top = `${Math.round(Math.max(VIEWPORT_MARGIN, top))}px`;
+      panelEl.style.left = `${Math.round(left)}px`;
+    }
+
+    function closeHandoffMenu(restoreFocus = false) {
+      if (!handoffMenu.classList.contains('open')) return;
+      handoffMenu.classList.remove('open');
+      handoffMenu.setAttribute('aria-hidden', 'true');
+      handoffBtn.setAttribute('aria-expanded', 'false');
+      if (restoreFocus) handoffBtn.focus();
+    }
+
+    function openHandoffMenu() {
+      hideBarTooltip(true, true);
+      closePopover(false);
+      const kChars = Math.max(1, Math.round(latestHandoffState.charCount / 1000));
+      hmSummary.textContent = latestHandoffState.userTurns > 0
+        ? `Current session: ${latestHandoffState.userTurns} ${latestHandoffState.userTurns === 1 ? 'turn' : 'turns'} (~${kChars}k chars). Choose how to launch a clean-room continuation:`
+        : 'Start a fresh Gemini tab with clean context:';
+      hmAskBtn.style.display = latestHandoffState.isSharePage ? 'none' : '';
+      handoffMenu.classList.add('open');
+      handoffMenu.setAttribute('aria-hidden', 'false');
+      handoffBtn.setAttribute('aria-expanded', 'true');
+      positionFloatingPanel(handoffMenu);
+      (latestHandoffState.isSharePage ? hmInstantBtn : hmAskBtn).focus();
+    }
+
+    function refreshHandoffMeter() {
+      latestHandoffState = measureLiveSessionState();
+      const visible = !collapsed && prefs.showHandoffBtn !== false;
+      handoffBtn.style.display = visible ? '' : 'none';
+      if (!visible) return;
+
+      const { userTurns, charCount, detectedHandoff } = latestHandoffState;
+      const kChars = Math.round(charCount / 1000);
+      if (detectedHandoff) {
+        handoffBtn.dataset.state = 'ready';
+        handoffBtn.textContent = 'Handoff Ready';
+        handoffBtn.setAttribute(
+          'data-tip',
+          'Clean-Room Handoff detected! Click once to open a fresh Gemini tab with this handoff pre-filled (and copied).'
+        );
+      } else if (userTurns >= prefs.handoffTurnThreshold || charCount >= prefs.handoffCharThreshold) {
+        handoffBtn.dataset.state = 'warn';
+        handoffBtn.textContent = `Handoff · ${userTurns}t`;
+        handoffBtn.setAttribute(
+          'data-tip',
+          `Session depth: ${userTurns} ${userTurns === 1 ? 'turn' : 'turns'} (~${kChars}k chars). Recommended before starting a new build phase to avoid compaction drift.`
+        );
+      } else {
+        handoffBtn.dataset.state = 'normal';
+        handoffBtn.textContent = userTurns > 0 ? `Handoff · ${userTurns}t` : 'Handoff';
+        handoffBtn.setAttribute(
+          'data-tip',
+          `Clean-Room Handoff (${userTurns} ${userTurns === 1 ? 'turn' : 'turns'}, ~${kChars}k chars): launch a fresh Gemini chat tab with context pre-filled`
+        );
+      }
+    }
 
     // --- Sync Prefs UI ---
     function syncPrefsUI() {
@@ -3181,6 +3662,11 @@
       chkThink.cb.checked = prefs.scrubThinking;
       chkTime.cb.checked = prefs.scrubTimestamps;
       if (customInput.value !== prefs.customRedactions) customInput.value = prefs.customRedactions;
+      chkHandoffShow.cb.checked = prefs.showHandoffBtn !== false;
+      if (String(turnInput.value) !== String(prefs.handoffTurnThreshold)) {
+        turnInput.value = String(prefs.handoffTurnThreshold);
+      }
+      refreshHandoffMeter();
     }
     syncPrefsUI();
 
@@ -3213,6 +3699,48 @@
       prefs.customRedactions = customInput.value;
       savePrefs(prefs);
     });
+    chkHandoffShow.cb.addEventListener('change', () => {
+      prefs.showHandoffBtn = chkHandoffShow.cb.checked;
+      savePrefs(prefs);
+      if (!prefs.showHandoffBtn) closeHandoffMenu(false);
+      syncPrefsUI();
+    });
+    turnInput.addEventListener('change', () => {
+      const v = Math.min(100, Math.max(4, Math.round(Number(turnInput.value) || DEFAULT_PREFS.handoffTurnThreshold)));
+      prefs.handoffTurnThreshold = v;
+      turnInput.value = String(v);
+      savePrefs(prefs);
+      refreshHandoffMeter();
+    });
+
+    handoffBtn.addEventListener('click', () => {
+      refreshHandoffMeter();
+      if (latestHandoffState.detectedHandoff) {
+        closeHandoffMenu(false);
+        launchHandoffToNewTab(latestHandoffState.detectedHandoff);
+        return;
+      }
+      if (handoffMenu.classList.contains('open')) closeHandoffMenu(true);
+      else openHandoffMenu();
+    });
+    hmClose.addEventListener('click', () => closeHandoffMenu(true));
+    hmAskBtn.addEventListener('click', async () => {
+      closeHandoffMenu(false);
+      const composer = findGeminiComposer();
+      if (composer && populateGeminiComposer(composer, HANDOFF_REQUEST_PROMPT)) {
+        uiApi?.setStatus('Prompt inserted - press Enter');
+        setTimeout(() => { if (!isExporting) uiApi?.setStatus(''); }, 4500);
+      } else {
+        await copyTextToClipboard(HANDOFF_REQUEST_PROMPT);
+        uiApi?.setStatus('Request copied - paste in chat');
+        setTimeout(() => { if (!isExporting) uiApi?.setStatus(''); }, 4500);
+      }
+    });
+    hmInstantBtn.addEventListener('click', () => {
+      closeHandoffMenu(false);
+      const snap = buildInstantDomSnapshotPrompt();
+      launchHandoffToNewTab(snap);
+    });
 
     // --- Settings Popover Positioning & Toggle ---
     function positionPopover() {
@@ -3228,7 +3756,8 @@
     }
 
     function openPopover() {
-      hideBarTooltip(true);
+      hideBarTooltip(true, true);
+      closeHandoffMenu(false);
       popover.classList.add('open');
       popover.setAttribute('aria-hidden', 'false');
       settingsBtn.setAttribute('aria-expanded', 'true');
@@ -3250,9 +3779,13 @@
     });
     popClose.addEventListener('click', () => closePopover(true));
     document.addEventListener('pointerdown', e => {
-      if (!popover.classList.contains('open')) return;
       const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
-      if (!path.includes(popover) && !path.includes(settingsBtn)) closePopover(false);
+      if (popover.classList.contains('open') && !path.includes(popover) && !path.includes(settingsBtn)) {
+        closePopover(false);
+      }
+      if (handoffMenu.classList.contains('open') && !path.includes(handoffMenu) && !path.includes(handoffBtn)) {
+        closeHandoffMenu(false);
+      }
     });
 
     // --- Custom WCAG 1.4.13 Tooltip Controller ---
@@ -3275,6 +3808,10 @@
 
     function showBarTooltip(trigger, immediate) {
       if (dragState.dragging) return;
+      const openPanel = popover.classList.contains('open')
+        ? popover
+        : (handoffMenu.classList.contains('open') ? handoffMenu : null);
+      if (openPanel && !openPanel.contains(trigger)) return;
       const text = trigger.getAttribute('data-tip');
       if (!text) return;
       clearTimeout(tipTimer);
@@ -3283,6 +3820,10 @@
 
       const openNow = () => {
         if (dragState.dragging) return;
+        const curOpenPanel = popover.classList.contains('open')
+          ? popover
+          : (handoffMenu.classList.contains('open') ? handoffMenu : null);
+        if (curOpenPanel && !curOpenPanel.contains(trigger)) return;
         if (activeTipTrigger && activeTipTrigger !== trigger) {
           activeTipTrigger.removeAttribute('aria-describedby');
         }
@@ -3299,7 +3840,7 @@
       else tipTimer = setTimeout(openNow, 260);
     }
 
-    function hideBarTooltip(immediate) {
+    function hideBarTooltip(immediate, resetWarmup = false) {
       clearTimeout(tipTimer);
       clearTimeout(tipHideTimer);
       const closeNow = () => {
@@ -3309,20 +3850,21 @@
         }
         tipEl.classList.remove('open');
         tipEl.setAttribute('aria-hidden', 'true');
-        tipLastClosed = Date.now();
+        tipLastClosed = resetWarmup ? 0 : Date.now();
       };
       if (immediate) closeNow();
       else tipHideTimer = setTimeout(closeNow, 100);
     }
 
-    shadow.addEventListener('pointerenter', e => {
+    shadow.addEventListener('pointerover', e => {
       const t = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
-      if (t && e.pointerType !== 'touch') showBarTooltip(t, false);
-    }, true);
-    shadow.addEventListener('pointerleave', e => {
+      if (t && e.pointerType !== 'touch' && t !== activeTipTrigger) showBarTooltip(t, false);
+    });
+    shadow.addEventListener('pointerout', e => {
       const t = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
-      if (t && t === activeTipTrigger) hideBarTooltip(false);
-    }, true);
+      const rel = e.relatedTarget && e.relatedTarget.closest ? e.relatedTarget.closest('[data-tip]') : null;
+      if (t && t === activeTipTrigger && rel !== t && e.relatedTarget !== tipEl) hideBarTooltip(false);
+    });
     tipEl.addEventListener('pointerenter', () => clearTimeout(tipHideTimer));
     tipEl.addEventListener('pointerleave', () => hideBarTooltip(false));
     shadow.addEventListener('focusin', e => {
@@ -3330,11 +3872,14 @@
       if (t && t.matches(':focus-visible')) showBarTooltip(t, true);
     });
     shadow.addEventListener('focusout', () => hideBarTooltip(true));
-    shadow.addEventListener('keydown', e => {
+    document.addEventListener('keydown', e => {
       if (e.key === 'Escape') {
         if (tipEl.classList.contains('open')) {
           e.stopPropagation();
-          hideBarTooltip(true);
+          hideBarTooltip(true, true);
+        } else if (handoffMenu.classList.contains('open')) {
+          e.stopPropagation();
+          closeHandoffMenu(true);
         } else if (popover.classList.contains('open')) {
           e.stopPropagation();
           closePopover(true);
@@ -3386,17 +3931,18 @@
         }
       }
       if (popover.classList.contains('open')) positionPopover();
+      if (handoffMenu.classList.contains('open')) positionFloatingPanel(handoffMenu);
     }
 
     // --- Collapse / Expand State ---
-    let collapsed = safeStorageGet(STORAGE_COLLAPSED_KEY) === '1';
 
     function applyCollapsedState() {
-      if (collapsed) closePopover(false);
+      if (collapsed) { closePopover(false); closeHandoffMenu(false); }
       cleanBtn.style.display = collapsed ? 'none' : '';
       htmlBtn.style.display = collapsed ? 'none' : '';
       pdfBtn.style.display = collapsed ? 'none' : '';
       jsonBtn.style.display = collapsed ? 'none' : '';
+      handoffBtn.style.display = (collapsed || prefs.showHandoffBtn === false) ? 'none' : '';
       settingsBtn.style.display = collapsed ? 'none' : '';
       statusSpan.style.display = collapsed ? 'none' : '';
       fallbackSlot.style.display = (!collapsed && fallbackSlot.childNodes.length) ? '' : 'none';
@@ -3428,6 +3974,7 @@
       dragState.dragging = true;
       hideBarTooltip(true);
       closePopover(false);
+      closeHandoffMenu(false);
       const rect = host.getBoundingClientRect();
       dragState.origLeft = rect.left;
       dragState.origTop = rect.top;
@@ -3577,6 +4124,7 @@
         htmlBtn.disabled = busy;
         pdfBtn.disabled = busy;
         jsonBtn.disabled = busy;
+        handoffBtn.disabled = busy;
         settingsBtn.disabled = busy;
         bar.setAttribute('aria-busy', busy ? 'true' : 'false');
         htmlBtn.textContent = busy && activeFormat === 'html' ? 'HTML…' : 'HTML';
@@ -3602,6 +4150,7 @@
         fallbackSlot.style.display = 'none';
       },
       resetPosition,
+      refreshHandoffMeter,
     };
   }
 
@@ -3609,10 +4158,27 @@
     GM_registerMenuCommand('Export Full Gemini Session (.html)', () => runExport('html'));
     GM_registerMenuCommand('Export Full Gemini Session (.pdf)', () => runExport('pdf'));
     GM_registerMenuCommand('Export Full Gemini Session (.json)', () => runExport('json'));
+    GM_registerMenuCommand('Start Clean-Room Handoff in New Tab', () => {
+      const st = measureLiveSessionState();
+      launchHandoffToNewTab(st.detectedHandoff || buildInstantDomSnapshotPrompt());
+    });
     GM_registerMenuCommand('Reset Export Toolbar Position', () => uiApi?.resetPosition());
   }
 
+  let meterDebounceTimer = null;
+  function scheduleHandoffMeterRefresh() {
+    if (meterDebounceTimer) return;
+    meterDebounceTimer = setTimeout(() => {
+      meterDebounceTimer = null;
+      uiApi?.refreshHandoffMeter?.();
+    }, 600);
+  }
+
   mountUI();
-  const observer = new MutationObserver(() => mountUI());
+  tryConsumeIncomingHandoff();
+  const observer = new MutationObserver(() => {
+    mountUI();
+    scheduleHandoffMeterRefresh();
+  });
   observer.observe(document.documentElement, { childList: true, subtree: true });
 })();
