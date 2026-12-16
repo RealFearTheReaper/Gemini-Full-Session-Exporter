@@ -2,6 +2,11 @@
 
 All notable changes to this project are documented in this file.
 
+## [v1.6.0] - 2026-12-16
+
+### Added
+- 1-click **Share** toolbar button next to **HTML** (and Tampermonkey menu command) that builds the standalone dark-first HTML archive (honoring **Privacy Scrub**), uploads it to a user-configured POST /api/share endpoint via GM_xmlhttpRequest, copies the live link to the clipboard, and shows an **Open Link** action button.
+- **HTML Share Endpoint** section in the Settings popover for configuring **Service Base URL** and masked **Upload Bearer Token** in local Tampermonkey storage (GM_setValue, never synced to GitHub), plus scrollable popover overflow protection.
 ## [v1.5.0] - 2026-12-15
 
 ### Added

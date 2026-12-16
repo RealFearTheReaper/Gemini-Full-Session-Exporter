@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Gemini Full Session Exporter (HTML / PDF / JSON + Clean-Room Handoff)
 // @namespace    local.gemini.full.exporter
-// @version      1.5.0
-// @description  Export full Gemini sessions as dark-first offline HTML, low-density PDF, or JSON with 1-click Privacy Scrub, plus a live session-depth meter and 1-click Clean-Room Handoff launcher that opens and pre-fills a fresh Gemini chat tab before context compaction degrades quality.
+// @version      1.6.0
+// @description  Export full Gemini sessions as dark-first offline HTML, low-density PDF, JSON, or a 1-click hosted Share Link (BYO endpoint) with Privacy Scrub, plus a live session-depth meter and 1-click Clean-Room Handoff launcher.
 // @author       FearTheReaper
 // @license      MIT
 // @homepageURL  https://github.com/RealFearTheReaper/Gemini-Full-Session-Exporter
@@ -35,6 +35,8 @@
   const STORAGE_POS_KEY = 'vm_gemini_full_export_pos_v1';
   const STORAGE_PREFS_KEY = 'vm_gemini_full_export_prefs_v1';
   const PENDING_HANDOFF_KEY = 'vm_gemini_pending_handoff_v1';
+  const SHARE_ENDPOINT_KEY = 'vm_gemini_share_endpoint_v1';
+  const SHARE_TOKEN_KEY = 'vm_gemini_share_token_v1';
   const HANDOFF_TTL_MS = 5 * 60 * 1000;
 
   const VIEWPORT_MARGIN = 8;
@@ -2658,8 +2660,81 @@
     });
   }
 
+  function loadShareConfig() {
+    let endpoint = '';
+    let token = '';
+    try {
+      if (typeof GM_getValue === 'function') {
+        endpoint = String(GM_getValue(SHARE_ENDPOINT_KEY, '') || '').trim().replace(/\/+$/, '');
+        token = String(GM_getValue(SHARE_TOKEN_KEY, '') || '').trim();
+      }
+    } catch { /* ignore */ }
+    return { endpoint, token };
+  }
+
+  function saveShareConfig(endpoint, token) {
+    const cleanUrl = String(endpoint || '').trim().replace(/\/+$/, '');
+    const cleanTok = String(token || '').trim();
+    try {
+      if (typeof GM_setValue === 'function') {
+        GM_setValue(SHARE_ENDPOINT_KEY, cleanUrl);
+        GM_setValue(SHARE_TOKEN_KEY, cleanTok);
+      }
+    } catch { /* ignore */ }
+  }
+
+  function uploadHtmlShare(htmlContent, endpoint, token) {
+    return new Promise((resolve, reject) => {
+      if (typeof GM_xmlhttpRequest !== 'function') {
+        reject(new Error('GM_xmlhttpRequest is unavailable in this userscript manager.'));
+        return;
+      }
+      const targetUrl = endpoint.endsWith('/api/share') ? endpoint : `${endpoint}/api/share`;
+      GM_xmlhttpRequest({
+        method: 'POST',
+        url: targetUrl,
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'text/html; charset=utf-8',
+        },
+        data: htmlContent,
+        timeout: 45000,
+        onload(resp) {
+          if (resp.status < 200 || resp.status >= 300) {
+            reject(new Error(`Upload failed (HTTP ${resp.status}): ${(resp.responseText || '').slice(0, 180)}`));
+            return;
+          }
+          try {
+            const parsed = JSON.parse(resp.responseText || '{}');
+            if (!parsed.url) {
+              reject(new Error('Share endpoint did not return a url field.'));
+              return;
+            }
+            resolve(parsed);
+          } catch (e) {
+            reject(new Error(`Invalid JSON response from share endpoint: ${e.message}`));
+          }
+        },
+        onerror() {
+          reject(new Error('Network error while uploading HTML share.'));
+        },
+        ontimeout() {
+          reject(new Error('Timed out waiting for share endpoint.'));
+        },
+      });
+    });
+  }
+
   async function runExport(format) {
     if (isExporting) return;
+    if (format === 'share') {
+      const cfg = loadShareConfig();
+      if (!cfg.endpoint || !cfg.token) {
+        uiApi?.openShareSettings?.();
+        uiApi?.setStatus('Set Share Endpoint & Token in Settings', true);
+        return;
+      }
+    }
     isExporting = true;
     const prefs = loadPrefs();
     uiApi?.setBusy(true, format);
@@ -2709,6 +2784,17 @@
         if (ok) {
           setStatus(`${prefs.privacyScrub ? 'Clean ' : ''}PDF ready (${s.userTurns}U · ${s.modelTurns}G${scrubSuffix})`);
         }
+      } else if (format === 'share') {
+        setStatus('Building HTML archive…');
+        const html = buildStandaloneHtml(session, prefs);
+        const cfg = loadShareConfig();
+        setStatus('Uploading share link…');
+        const res = await uploadHtmlShare(html, cfg.endpoint, cfg.token);
+        const copied = await copyTextToClipboard(res.url);
+        setStatus(`${copied ? 'Link copied!' : 'Link ready'} (${s.userTurns}U · ${s.modelTurns}G${scrubSuffix})`);
+        uiApi?.showFallbackAction('Open Link', () => {
+          window.open(res.url, '_blank', 'noopener,noreferrer');
+        }, 'Open your hosted HTML share link in a new tab');
       } else {
         setStatus('Building HTML archive…');
         const html = buildStandaloneHtml(session, prefs);
@@ -3194,6 +3280,8 @@
 
       /* Settings Popover */
       .popover {
+        max-height: min(82vh, 680px);
+        overflow-y: auto;
         position: fixed;
         z-index: 2147483647;
         width: 296px;
@@ -3356,6 +3444,11 @@
       tip: 'Export full session as dark-first offline HTML archive',
       ariaLabel: 'Export full session as offline HTML',
     });
+    const shareBtn = makeBarBtn('Share', {
+      cls: 'btn',
+      tip: 'Upload standalone HTML to your share endpoint and copy a 1-click link for Discord',
+      ariaLabel: 'Upload HTML and copy share link',
+    });
     const pdfBtn = makeBarBtn('PDF', {
       cls: 'btn',
       tip: 'Export full session as low-density PDF (Dark by default; switchable to Light Grayscale in Settings)',
@@ -3498,10 +3591,49 @@
     secHandoff.appendChild(turnInput);
     secHandoff.appendChild(turnHelper);
 
+    // Section 4: HTML Share Endpoint (1-Click Link)
+    const secShare = document.createElement('div');
+    secShare.className = 'pop-section';
+    const lblShare = document.createElement('span');
+    lblShare.className = 'pop-label';
+    lblShare.textContent = 'HTML Share Endpoint (1-Click Link)';
+    const shareUrlLbl = document.createElement('label');
+    shareUrlLbl.className = 'pop-label';
+    shareUrlLbl.setAttribute('for', 'vm-share-endpoint');
+    shareUrlLbl.style.marginTop = '4px';
+    shareUrlLbl.textContent = 'Service Base URL';
+    const shareUrlInput = document.createElement('input');
+    shareUrlInput.type = 'url';
+    shareUrlInput.id = 'vm-share-endpoint';
+    shareUrlInput.className = 'text-input';
+    shareUrlInput.placeholder = 'https://your-share-service.run.app';
+    shareUrlInput.autocomplete = 'off';
+    const shareTokLbl = document.createElement('label');
+    shareTokLbl.className = 'pop-label';
+    shareTokLbl.setAttribute('for', 'vm-share-token');
+    shareTokLbl.style.marginTop = '6px';
+    shareTokLbl.textContent = 'Upload Bearer Token';
+    const shareTokInput = document.createElement('input');
+    shareTokInput.type = 'password';
+    shareTokInput.id = 'vm-share-token';
+    shareTokInput.className = 'text-input';
+    shareTokInput.placeholder = 'Paste upload_token from config.json';
+    shareTokInput.autocomplete = 'off';
+    const shareHelper = document.createElement('div');
+    shareHelper.className = 'helper';
+    shareHelper.textContent = 'Stored locally in Tampermonkey (never synced to GitHub). Clicking Share uploads the HTML to POST /api/share and copies the link.';
+    secShare.appendChild(lblShare);
+    secShare.appendChild(shareUrlLbl);
+    secShare.appendChild(shareUrlInput);
+    secShare.appendChild(shareTokLbl);
+    secShare.appendChild(shareTokInput);
+    secShare.appendChild(shareHelper);
+
     popover.appendChild(popHead);
     popover.appendChild(secTheme);
     popover.appendChild(secScrub);
     popover.appendChild(secHandoff);
+    popover.appendChild(secShare);
 
     // --- Handoff Quick-Menu Popover (Zero innerHTML) ---
     const handoffMenu = document.createElement('div');
@@ -3568,6 +3700,7 @@
     bar.appendChild(fallbackSlot);
     bar.appendChild(cleanBtn);
     bar.appendChild(htmlBtn);
+    bar.appendChild(shareBtn);
     bar.appendChild(pdfBtn);
     bar.appendChild(jsonBtn);
     bar.appendChild(handoffBtn);
@@ -3666,6 +3799,9 @@
       if (String(turnInput.value) !== String(prefs.handoffTurnThreshold)) {
         turnInput.value = String(prefs.handoffTurnThreshold);
       }
+      const shareCfg = loadShareConfig();
+      if (shareUrlInput.value !== shareCfg.endpoint) shareUrlInput.value = shareCfg.endpoint;
+      if (shareTokInput.value !== shareCfg.token) shareTokInput.value = shareCfg.token;
       refreshHandoffMeter();
     }
     syncPrefsUI();
@@ -3705,6 +3841,11 @@
       if (!prefs.showHandoffBtn) closeHandoffMenu(false);
       syncPrefsUI();
     });
+    const persistShareInputs = () => {
+      saveShareConfig(shareUrlInput.value, shareTokInput.value);
+    };
+    shareUrlInput.addEventListener('input', persistShareInputs);
+    shareTokInput.addEventListener('input', persistShareInputs);
     turnInput.addEventListener('change', () => {
       const v = Math.min(100, Math.max(4, Math.round(Number(turnInput.value) || DEFAULT_PREFS.handoffTurnThreshold)));
       prefs.handoffTurnThreshold = v;
@@ -3940,6 +4081,7 @@
       if (collapsed) { closePopover(false); closeHandoffMenu(false); }
       cleanBtn.style.display = collapsed ? 'none' : '';
       htmlBtn.style.display = collapsed ? 'none' : '';
+      shareBtn.style.display = collapsed ? 'none' : '';
       pdfBtn.style.display = collapsed ? 'none' : '';
       jsonBtn.style.display = collapsed ? 'none' : '';
       handoffBtn.style.display = (collapsed || prefs.showHandoffBtn === false) ? 'none' : '';
@@ -4099,6 +4241,7 @@
 
     // --- Button Actions ---
     htmlBtn.addEventListener('click', () => runExport('html'));
+    shareBtn.addEventListener('click', () => runExport('share'));
     pdfBtn.addEventListener('click', () => runExport('pdf'));
     jsonBtn.addEventListener('click', () => runExport('json'));
     collapseBtn.addEventListener('click', () => {
@@ -4122,20 +4265,22 @@
       setBusy(busy, activeFormat) {
         cleanBtn.disabled = busy;
         htmlBtn.disabled = busy;
+        shareBtn.disabled = busy;
         pdfBtn.disabled = busy;
         jsonBtn.disabled = busy;
         handoffBtn.disabled = busy;
         settingsBtn.disabled = busy;
         bar.setAttribute('aria-busy', busy ? 'true' : 'false');
         htmlBtn.textContent = busy && activeFormat === 'html' ? 'HTML…' : 'HTML';
+        shareBtn.textContent = busy && activeFormat === 'share' ? 'Sharing…' : 'Share';
         pdfBtn.textContent = busy && activeFormat === 'pdf' ? 'PDF…' : 'PDF';
         jsonBtn.textContent = busy && activeFormat === 'json' ? 'JSON…' : 'JSON';
       },
-      showFallbackAction(label, onClick) {
+      showFallbackAction(label, onClick, tipText = 'Open print-ready PDF view in a new tab') {
         fallbackSlot.textContent = '';
         const btn = makeBarBtn(label, {
           cls: 'btn btn-fallback',
-          tip: 'Open print-ready PDF view in a new tab',
+          tip: tipText,
         });
         btn.addEventListener('click', () => {
           onClick();
@@ -4149,6 +4294,18 @@
         fallbackSlot.textContent = '';
         fallbackSlot.style.display = 'none';
       },
+      openShareSettings() {
+        if (collapsed) {
+          collapsed = false;
+          safeStorageSet(STORAGE_COLLAPSED_KEY, '0');
+          applyCollapsedState();
+        }
+        if (!popover.classList.contains('open')) openPopover();
+        requestAnimationFrame(() => {
+          shareUrlInput.scrollIntoView({ block: 'nearest' });
+          shareUrlInput.focus();
+        });
+      },
       resetPosition,
       refreshHandoffMeter,
     };
@@ -4156,6 +4313,7 @@
 
   if (typeof GM_registerMenuCommand === 'function') {
     GM_registerMenuCommand('Export Full Gemini Session (.html)', () => runExport('html'));
+    GM_registerMenuCommand('Share Full Gemini Session (Copy Link)', () => runExport('share'));
     GM_registerMenuCommand('Export Full Gemini Session (.pdf)', () => runExport('pdf'));
     GM_registerMenuCommand('Export Full Gemini Session (.json)', () => runExport('json'));
     GM_registerMenuCommand('Start Clean-Room Handoff in New Tab', () => {
