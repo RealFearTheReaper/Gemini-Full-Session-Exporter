@@ -1,0 +1,74 @@
+{
+  "manifest_version": 3,
+  "name": "CleanRoom Session Exporter for Gemini",
+  "short_name": "CleanRoom Exporter",
+  "version": "1.7.0",
+  "description": "Export Gemini chats to dark-first HTML, PDF, or JSON with local Privacy Scrub and 1-click Clean-Room Handoff.",
+  "homepage_url": "https://github.com/RealFearTheReaper/Gemini-Full-Session-Exporter",
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "https://gemini.google.com/*",
+    "https://*.googleusercontent.com/*",
+    "https://*.ggpht.com/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "service-worker.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://gemini.google.com/app*",
+        "https://gemini.google.com/u/*/app*",
+        "https://gemini.google.com/gem/*",
+        "https://gemini.google.com/u/*/gem/*",
+        "https://gemini.google.com/share/*",
+        "https://gemini.google.com/u/*/share/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "CleanRoom Session Exporter for Gemini",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "commands": {
+    "export-html": {
+      "suggested_key": {
+        "default": "Alt+Shift+E"
+      },
+      "description": "Export active Gemini session as offline HTML"
+    },
+    "cleanroom-handoff": {
+      "suggested_key": {
+        "default": "Alt+Shift+H"
+      },
+      "description": "Start a Clean-Room Handoff in a fresh Gemini tab"
+    },
+    "toggle-toolbar": {
+      "suggested_key": {
+        "default": "Alt+Shift+G"
+      },
+      "description": "Show or hide the floating export toolbar"
+    }
+  }
+}
