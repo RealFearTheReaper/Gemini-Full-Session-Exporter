@@ -2,6 +2,23 @@
 
 All notable changes to this project are documented in this file.
 
+## [v1.7.0] - 2026-12-19
+
+### Added
+- Modular zero-dependency `src/` architecture with deterministic `tools/build.mjs` compiler outputting both the free MIT userscript (`gemini-full-session-exporter.user.js`) and a Chrome Manifest V3 extension (`dist/chrome-mv3/` + `dist/cleanroom-session-exporter-mv3-v1.7.0.zip`).
+- Chrome MV3 extension (`CleanRoom Session Exporter for Gemini`) with minimal permissions (`storage` only, narrow Gemini/Google image `host_permissions`, dynamic `optional_host_permissions: ["https://*/*"]`), background `service-worker.js` for CORS image base64 fetching and `POST /api/share`, dark-first OKLCH popup (`popup.html` / `popup.js`), and keyboard shortcuts (`Alt+Shift+E`, `Alt+Shift+H`, `Alt+Shift+G`).
+- Optional `X-License-Key` header field in both the floating toolbar Settings popover and MV3 popup Hosted Share settings alongside `Authorization: Bearer` and `1d | 7d | 30d | Never` expiry.
+- Deterministic pure-Node PNG icon generator (`16`, `32`, `48`, `128` px) and deterministic ZIP writer.
+- Unit test suite (`tests/exporter.test.mjs`), Cold-Start Stranger hygiene scanner (`tools/verify.mjs`), zero-dependency headless Chrome CDP UI gate suite (`tools/verify-ui-gates.mjs`), Node 24 CI workflow (`.github/workflows/ci.yml`), `PRIVACY.md`, and `CHROMEWEBSTORE.md`.
+
+### Changed
+- Split the 4,394-line userscript monolith into focused `src/platform/`, `src/meta/`, and `src/core/` modules (`<= 502` lines each) behind a shared `PlatformAdapter` contract.
+- Updated `README.md` to `v1.7.0` with install instructions for both the Userscript and Chrome MV3 extension.
+
+### Fixed
+- Tightened mobile toolbar viewport margin (`calc(100vw - 24px)`) and added `44x44px` coarse-pointer sizing on checkboxes and text inputs inside the settings popover.
+- Switched archive tooltip hover listeners to `pointerover`/`pointerout` to match the Shadow DOM toolbar behavior.
+
 ## [v1.6.1] - 2026-12-16
 
 ### Added

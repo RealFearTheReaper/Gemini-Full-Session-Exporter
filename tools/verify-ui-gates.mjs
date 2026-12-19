@@ -1,0 +1,588 @@
+#!/usr/bin/env node
+/**
+ * Zero-dependency Headless Chrome CDP UI Gate Verifier (Gates 1-6)
+ *
+ * Tests all 3 rendered surfaces across 1280x900 (fine pointer) and 390x844 (mobile coarse pointer):
+ *   1. Simulated Gemini chat host DOM (105 turns, long unbroken tokens, collapsed thoughts,
+ *      [CLEAN-ROOM HANDOFF] fence, host flex action rows) with injected userscript & MV3 content.js
+ *   2. Chrome MV3 popup.html + popup.js (with mocked chrome.* APIs)
+ *   3. Generated offline HTML archive (from real buildStandaloneHtml over 105 turns)
+ *
+ * Usage:
+ *   node tools/verify-ui-gates.mjs [--out-dir <path>]
+ */
+
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import vm from 'node:vm';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const REPO_DIR = path.resolve(path.dirname(__filename), '..');
+const USERSCRIPT_PATH = path.join(REPO_DIR, 'gemini-full-session-exporter.user.js');
+const MV3_DIR = path.join(REPO_DIR, 'dist', 'chrome-mv3');
+
+function resolveChrome() {
+  if (process.env.CHROME_BIN) return process.env.CHROME_BIN;
+  if (process.platform !== 'win32') {
+    for (const bin of ['google-chrome', 'chromium', 'chromium-browser', 'microsoft-edge']) {
+      for (const dir of [...(process.env.PATH || '').split(path.delimiter), '/usr/bin', '/usr/local/bin']) {
+        const candidate = path.join(dir, bin);
+        if (dir && fs.existsSync(candidate)) return candidate;
+      }
+    }
+    throw new Error('Could not find Chrome/Chromium binary. Set CHROME_BIN.');
+  }
+  const candidates = [
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Google/Chrome/Application/chrome.exe') : '',
+    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+  ].filter(Boolean);
+  const found = candidates.find(p => fs.existsSync(p));
+  if (!found) throw new Error('Could not locate Chrome or Edge executable on Windows.');
+  return found;
+}
+
+function buildArchiveHtmlFixture() {
+  const coreFiles = [
+    'src/platform/adapter-userscript.js',
+    'src/core/00-constants-and-prefs.js',
+    'src/core/01-dom-utils.js',
+    'src/core/06-session-extractor.js',
+    'src/core/07-archive-styles.js',
+    'src/core/08-archive-script.js',
+    'src/core/09-archive-html.js',
+  ];
+  const src = coreFiles.map(rel => fs.readFileSync(path.join(REPO_DIR, rel), 'utf8')).join('\n');
+  const mod = vm.runInNewContext(
+    `(() => { 'use strict';\n${src}\nreturn { buildStandaloneHtml, DEFAULT_PREFS };\n})()`,
+    { Date, RegExp, Math, JSON, Number, String, Boolean, Array, Set, Map, Error, Promise, encodeURIComponent, setTimeout, clearTimeout, console, window: { location: { origin: 'https://gemini.google.com', pathname: '/app' } }, document: {}, localStorage: { getItem: () => null, setItem() {}, removeItem() {} } }
+  );
+  const longToken = 'https://example.invalid/artifacts/' + 'very_long_segment_'.repeat(10) + 'bundle.json';
+  const turns = [];
+  for (let i = 0; i < 105; i++) {
+    const isUser = i % 2 === 0;
+    turns.push({
+      role: isUser ? 'user' : 'model',
+      html: isUser
+        ? `<p>Turn #${i + 1}: Inspect <code>${longToken}</code> and confirm layout integrity.</p>`
+        : `<p>Response #${i + 1}: Verified dark-first typography, wrapping rules, and zero horizontal overflow.</p><div class="code-card"><div class="code-card-head"><span class="code-lang">text</span><button type="button" class="copy-code-btn" data-copy-code data-tip="Copy code block to clipboard">Copy</button></div><pre><code class="language-text">${longToken}</code></pre></div>`,
+      plainText: isUser ? `Turn #${i + 1}: Inspect ${longToken}` : `Response #${i + 1}: Verified layout.`,
+      thoughtsHtml: isUser ? '' : `<p>Checked turn ${i + 1} tokens.</p>`,
+      thoughtsText: isUser ? '' : `Checked turn ${i + 1} tokens.`,
+      thoughtsTitle: isUser ? '' : 'Gemini Thinking Process',
+      thoughtsStepCount: isUser ? 0 : 2,
+      images: [],
+      files: [],
+    });
+  }
+  return mod.buildStandaloneHtml({
+    schemaVersion: '1.4',
+    title: 'UI Gate Audit 105-Turn Archive',
+    sourceUrl: 'https://gemini.google.com/app',
+    exportedAt: '2026-12-19T12:00:00.000Z',
+    privacyScrubbed: true,
+    stats: {
+      totalTurns: turns.length,
+      userTurns: turns.filter(t => t.role === 'user').length,
+      modelTurns: turns.filter(t => t.role === 'model').length,
+      thinkingPanels: turns.filter(t => t.thoughtsHtml).length,
+      embeddedImages: 0,
+      attachedFiles: 0,
+    },
+    turns,
+  }, { ...mod.DEFAULT_PREFS, privacyScrub: true });
+}
+
+function buildGeminiHostHtml(useMv3Content = false) {
+  const longToken = 'C:\\workspace\\archives\\' + 'deep_nested_folder_'.repeat(8) + 'report.html';
+  const blocks = [];
+  for (let i = 0; i < 105; i++) {
+    if (i % 2 === 0) {
+      blocks.push(`<user-query><div class="query-text"><p>Prompt #${i + 1}: Analyze ${longToken}</p></div></user-query>`);
+    } else {
+      const handoff = i === 103
+        ? `<pre><code>[CLEAN-ROOM HANDOFF]\nObjective: Finish dual-build MV3 audit cleanly.\nVerified State: All unit tests green and icons generated.\nImmediate Next Action: Run screenshot critique.</code></pre>`
+        : '';
+      blocks.push(
+        `<model-response>` +
+        `<model-thoughts><button data-test-id="thoughts-header-button" aria-expanded="false">Show thinking</button></model-thoughts>` +
+        `<message-content><div class="markdown"><p>Reply #${i + 1}: Summary of checks.</p>${handoff}</div></message-content>` +
+        `<div class="host-action-row" style="display:flex;align-items:center;gap:8px;margin-top:6px;">` +
+        `<button type="button" class="host-icon-btn" aria-label="Copy reply ${i + 1}" style="width:28px;height:28px;border:1px solid #444;border-radius:6px;background:#222;color:#eee;"><svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="2"/></svg></button>` +
+        `<button type="button" class="host-icon-btn" aria-label="Share reply ${i + 1}" style="width:auto;min-width:28px;height:28px;padding:0 10px;border:1px solid #444;border-radius:6px;background:#222;color:#eee;white-space:nowrap;">Share</button>` +
+        `</div></model-response>`
+      );
+    }
+  }
+  const scriptSrc = useMv3Content ? '/content.js' : '/userscript.js';
+  const mockChrome = useMv3Content ? `<script>
+    const __store = {};
+    window.chrome = {
+      runtime: { id: 'mock-ext', sendMessage: async () => ({ ok: true, granted: true }), onMessage: { addListener() {} } },
+      storage: { local: { get: async k => { if (Array.isArray(k)) return Object.fromEntries(k.map(x => [x, __store[x]])); return { [k]: __store[k] }; }, set: async o => Object.assign(__store, o), remove: async k => { delete __store[k]; } }, onChanged: { addListener() {}, removeListener() {} } },
+    };
+  </script>` : '';
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Audit Conversation - Google Gemini</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #131314; color: #e3e3e3; padding: 16px 16px 120px; overflow-x: hidden; }
+  user-query, model-response { display: block; max-width: 760px; margin: 0 auto 14px; padding: 12px 16px; border-radius: 12px; background: #1e1f20; overflow-wrap: anywhere; }
+  user-query { background: #263142; }
+  pre { overflow-x: auto; background: #0f1115; padding: 10px; border-radius: 8px; }
+  rich-textarea { display: block; max-width: 760px; margin: 20px auto; }
+  .ql-editor { min-height: 44px; border: 1px solid #444; border-radius: 10px; padding: 10px; background: #1e1f20; color: #fff; }
+</style>
+</head>
+<body>
+  <main id="chat">${blocks.join('\n')}</main>
+  <rich-textarea><div class="ql-editor" contenteditable="true" role="textbox" aria-label="Enter a prompt"></div></rich-textarea>
+  ${mockChrome}
+  <script src="${scriptSrc}"></script>
+</body>
+</html>`;
+}
+
+function buildPopupHarnessHtml() {
+  const rawHtml = fs.readFileSync(path.join(MV3_DIR, 'popup.html'), 'utf8');
+  const mockChrome = `<script>
+    const __store = { vm_gemini_full_export_prefs_v1: JSON.stringify({ privacyScrub: false }), vm_gemini_share_ttl_v1: 7 };
+    const __granted = new Set();
+    window.__popupCalls = [];
+    window.chrome = {
+      tabs: {
+        query: async () => [{ id: 42, active: true }],
+        sendMessage: async (tabId, msg) => {
+          window.__popupCalls.push({ tabId, msg });
+          if (msg.type === 'GFSE_PING') return { ok: true, active: true, userTurns: 18, handoffWarn: true, handoffReady: false };
+          return { ok: true };
+        },
+        create: async () => ({}),
+      },
+      storage: {
+        local: {
+          get: async keys => Array.isArray(keys) ? Object.fromEntries(keys.map(k => [k, __store[k]])) : { [keys]: __store[keys] },
+          set: async obj => Object.assign(__store, obj),
+        },
+      },
+      permissions: {
+        contains: async ({ origins }) => origins.every(o => __granted.has(o)),
+        request: async ({ origins }) => { origins.forEach(o => __granted.add(o)); return true; },
+      },
+      runtime: { sendMessage: async () => ({ ok: true }) },
+    };
+  </script>`;
+  return rawHtml.replace('<script src="popup.js"></script>', `${mockChrome}\n  <script src="/popup.js"></script>`);
+}
+
+function startFixtureServer(archiveHtml) {
+  const userscript = fs.readFileSync(USERSCRIPT_PATH, 'utf8');
+  const contentJs = fs.readFileSync(path.join(MV3_DIR, 'content.js'), 'utf8');
+  const popupJs = fs.readFileSync(path.join(MV3_DIR, 'popup.js'), 'utf8');
+  const server = http.createServer((req, res) => {
+    const urlPath = (req.url || '/').split('?')[0];
+    if (urlPath === '/app') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(buildGeminiHostHtml(false));
+    } else if (urlPath === '/app-mv3') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(buildGeminiHostHtml(true));
+    } else if (urlPath === '/userscript.js') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+      res.end(userscript);
+    } else if (urlPath === '/content.js') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+      res.end(contentJs);
+    } else if (urlPath === '/popup.html') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(buildPopupHarnessHtml());
+    } else if (urlPath === '/popup.js') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+      res.end(popupJs);
+    } else if (urlPath.startsWith('/icons/')) {
+      const iconPath = path.join(MV3_DIR, urlPath.slice(1));
+      if (fs.existsSync(iconPath)) {
+        res.writeHead(200, { 'Content-Type': 'image/png' });
+        res.end(fs.readFileSync(iconPath));
+      } else {
+        res.writeHead(404); res.end();
+      }
+    } else if (urlPath === '/archive.html') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(archiveHtml);
+    } else {
+      res.writeHead(404); res.end('not found');
+    }
+  });
+  return new Promise(resolve => {
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      resolve({ server, baseUrl: `http://127.0.0.1:${addr.port}` });
+    });
+  });
+}
+
+class CdpClient {
+  constructor(wsUrl) {
+    this.ws = new WebSocket(wsUrl);
+    this.nextId = 1;
+    this.pending = new Map();
+    this.listeners = new Map();
+  }
+  async connect() {
+    await new Promise((resolve, reject) => {
+      this.ws.addEventListener('open', resolve, { once: true });
+      this.ws.addEventListener('error', e => reject(e?.error || new Error('CDP WS error')), { once: true });
+    });
+    this.ws.addEventListener('message', evt => {
+      const msg = JSON.parse(String(evt.data));
+      if (msg.id && this.pending.has(msg.id)) {
+        const { resolve, reject } = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        if (msg.error) reject(new Error(`${msg.error.code}: ${msg.error.message}`));
+        else resolve(msg.result);
+      } else if (msg.method && this.listeners.has(msg.method)) {
+        for (const fn of this.listeners.get(msg.method)) fn(msg.params);
+      }
+    });
+  }
+  on(method, fn) {
+    if (!this.listeners.has(method)) this.listeners.set(method, []);
+    this.listeners.get(method).push(fn);
+  }
+  send(method, params = {}) {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+  async evalExpr(expression) {
+    const res = await this.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    if (res.exceptionDetails) {
+      throw new Error(`Runtime exception: ${res.exceptionDetails.text} ${res.exceptionDetails.exception?.description || ''}`);
+    }
+    return res.result?.value;
+  }
+  async realClick(x, y) {
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+    await this.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+  }
+  async hoverAt(x, y) {
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+  }
+  async pressKey(key, code = key) {
+    await this.send('Input.dispatchKeyEvent', { type: 'keyDown', key, code });
+    await this.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code });
+  }
+  close() {
+    try { this.ws.close(); } catch { /* ignore */ }
+  }
+}
+
+async function launchChrome(userDataDir) {
+  const chrome = resolveChrome();
+  const proc = spawn(chrome, [
+    '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+    '--disable-background-networking', '--disable-extensions', '--remote-debugging-port=0',
+    '--window-size=1280,900',
+    ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
+    `--user-data-dir=${userDataDir}`, 'about:blank',
+  ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderrText = '';
+  proc.stderr.on('data', c => { stderrText += c.toString('utf8'); });
+  const portFile = path.join(userDataDir, 'DevToolsActivePort');
+  let port = null;
+  for (let i = 0; i < 100; i++) {
+    const m = stderrText.match(/ws:\/\/127\.0\.0\.1:(\d+)\//);
+    if (m) { port = Number(m[1]); break; }
+    if (fs.existsSync(portFile)) {
+      const line = fs.readFileSync(portFile, 'utf8').split(/\r?\n/)[0];
+      if (/^\d+$/.test(line)) { port = Number(line); break; }
+    }
+    await new Promise(r => setTimeout(r, 100));
+  }
+  if (!port) { proc.kill(); throw new Error(`Chrome CDP port timeout: ${stderrText}`); }
+  const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+  const pageTarget = targets.find(t => t.type === 'page') || targets[0];
+  return { proc, wsUrl: pageTarget.webSocketDebuggerUrl };
+}
+
+function assertOk(cond, msg) {
+  if (!cond) throw new Error(`[UI GATE FAIL] ${msg}`);
+}
+
+async function navigate(cdp, url) {
+  const loaded = new Promise(resolve => cdp.on('Page.loadEventFired', resolve));
+  await cdp.send('Page.navigate', { url });
+  await loaded;
+  await cdp.evalExpr(`new Promise(r => setTimeout(r, 250))`);
+}
+
+async function setViewport(cdp, width, height, mobile) {
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: mobile, maxTouchPoints: mobile ? 5 : 1 });
+  await cdp.send('Emulation.setEmulatedMedia', {
+    media: '',
+    features: [{ name: 'pointer', value: mobile ? 'coarse' : 'fine' }],
+  });
+  await cdp.evalExpr(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+}
+
+async function saveShot(cdp, outDir, name) {
+  if (!outDir) return;
+  fs.mkdirSync(outDir, { recursive: true });
+  const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
+  fs.writeFileSync(path.join(outDir, `${name}.png`), Buffer.from(shot.data, 'base64'));
+}
+
+async function runAudit(outDir) {
+  const archiveHtml = buildArchiveHtmlFixture();
+  const { server, baseUrl } = await startFixtureServer(archiveHtml);
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gfse-ui-'));
+  let proc = null;
+  let cdp = null;
+
+  try {
+    const launched = await launchChrome(tempDir);
+    proc = launched.proc;
+    cdp = new CdpClient(launched.wsUrl);
+    await cdp.connect();
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+
+    // --- 1. Host Gemini DOM + Userscript (1280x900) ---
+    await setViewport(cdp, 1280, 900, false);
+    await navigate(cdp, `${baseUrl}/app`);
+    const toolbarDesk = await cdp.evalExpr(`(() => {
+      const host = document.getElementById('vm-gemini-full-export-bar');
+      if (!host || !host.shadowRoot) throw new Error('Shadow DOM toolbar did not mount');
+      const sr = host.shadowRoot;
+      const bar = sr.querySelector('.bar');
+      const closedPop = sr.querySelector('.popover');
+      const closedTip = sr.querySelector('.tip');
+      const btns = Array.from(bar.querySelectorAll('button')).filter(b => b.offsetParent !== null);
+      const hitFails = [];
+      const tiny = [];
+      for (const b of btns) {
+        const r = b.getBoundingClientRect();
+        if (r.width < 24 || r.height < 24) tiny.push(b.textContent + ':' + r.width + 'x' + r.height);
+        const hit = sr.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        if (hit !== b && !b.contains(hit)) hitFails.push(b.textContent);
+      }
+      const hostIcons = Array.from(document.querySelectorAll('.host-icon-btn')).slice(0, 4);
+      for (const hb of hostIcons) {
+        hb.scrollIntoView({ block: 'center' });
+        const r = hb.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        if (hit !== hb && !hb.contains(hit)) hitFails.push('host-btn');
+      }
+      const nativeTitles = document.querySelectorAll('[title]').length + sr.querySelectorAll('[title]').length;
+      return {
+        willChangeRest: getComputedStyle(host).willChange,
+        popPointerEvents: getComputedStyle(closedPop).pointerEvents,
+        tipPointerEvents: getComputedStyle(closedTip).pointerEvents,
+        overflowX: document.documentElement.scrollWidth - window.innerWidth,
+        btnCount: btns.length,
+        hitFails,
+        tiny,
+        nativeTitles,
+        handoffState: sr.querySelector('.btn-handoff')?.dataset.state,
+      };
+    })()`);
+    assertOk(toolbarDesk.willChangeRest !== 'transform', 'will-change must not be transform at rest');
+    assertOk(toolbarDesk.popPointerEvents === 'none', 'closed popover must have pointer-events: none');
+    assertOk(toolbarDesk.tipPointerEvents === 'none', 'closed tooltip must have pointer-events: none');
+    assertOk(toolbarDesk.overflowX <= 0, `desktop host overflow ${toolbarDesk.overflowX}px`);
+    assertOk(toolbarDesk.hitFails.length === 0, `desktop hit-test fails: ${toolbarDesk.hitFails.join(', ')}`);
+    assertOk(toolbarDesk.tiny.length === 0, `desktop buttons < 24px: ${toolbarDesk.tiny.join(', ')}`);
+    assertOk(toolbarDesk.nativeTitles === 0, `found ${toolbarDesk.nativeTitles} native title= attributes`);
+    assertOk(toolbarDesk.handoffState === 'ready', `expected Handoff Ready state, got ${toolbarDesk.handoffState}`);
+
+    await cdp.evalExpr(`window.scrollTo(0, document.body.scrollHeight)`);
+    await cdp.hoverAt(0, 0);
+    await saveShot(cdp, outDir, 'toolbar_1280x900_rest');
+
+    // Gate 4: Tooltip hover + Escape dismissal
+    const cleanRect = await cdp.evalExpr(`(() => {
+      const r = document.getElementById('vm-gemini-full-export-bar').shadowRoot.querySelector('.btn-safe').getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await cdp.hoverAt(cleanRect.x, cleanRect.y);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 340))`);
+    const tipOpen = await cdp.evalExpr(`document.getElementById('vm-gemini-full-export-bar').shadowRoot.querySelector('.tip').classList.contains('open')`);
+    assertOk(tipOpen, 'tooltip did not open on pointer hover');
+    await cdp.pressKey('Escape');
+    const tipAfterEsc = await cdp.evalExpr(`document.getElementById('vm-gemini-full-export-bar').shadowRoot.querySelector('.tip').classList.contains('open')`);
+    assertOk(!tipAfterEsc, 'tooltip did not close on Escape');
+
+    // Gate 3: Real pointer click Clean toggle + Settings popover
+    await cdp.realClick(cleanRect.x, cleanRect.y);
+    const cleanPressed = await cdp.evalExpr(`document.getElementById('vm-gemini-full-export-bar').shadowRoot.querySelector('.btn-safe').getAttribute('aria-pressed')`);
+    assertOk(cleanPressed === 'true', 'Clean toggle did not activate on real pointer click');
+
+    const settingsRect = await cdp.evalExpr(`(() => {
+      const r = document.getElementById('vm-gemini-full-export-bar').shadowRoot.querySelector('button[aria-label="Open export settings"]').getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await cdp.realClick(settingsRect.x, settingsRect.y);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 220))`);
+    const popOpen = await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-full-export-bar').shadowRoot;
+      const p = sr.querySelector('.popover[aria-label="Export settings"]');
+      const r = p.getBoundingClientRect();
+      return { open: p.classList.contains('open'), inBounds: r.left >= 0 && r.top >= 0 && r.right <= window.innerWidth && r.bottom <= window.innerHeight };
+    })()`);
+    assertOk(popOpen.open && popOpen.inBounds, 'settings popover failed to open within viewport');
+    await saveShot(cdp, outDir, 'toolbar_1280x900_settings_open');
+    await cdp.pressKey('Escape');
+
+    // --- 2. Mobile Coarse Pointer (390x844) ---
+    await setViewport(cdp, 390, 844, true);
+    await navigate(cdp, `${baseUrl}/app`);
+    const toolbarMob = await cdp.evalExpr(`(() => {
+      const host = document.getElementById('vm-gemini-full-export-bar');
+      const sr = host.shadowRoot;
+      const bar = sr.querySelector('.bar');
+      const barRect = bar.getBoundingClientRect();
+      const coarse = window.matchMedia('(pointer: coarse)').matches;
+      const btns = Array.from(bar.querySelectorAll('button')).filter(b => b.offsetParent !== null);
+      const undersized = [];
+      for (const b of btns) {
+        const r = b.getBoundingClientRect();
+        if (r.width < 43.5 || r.height < 43.5) undersized.push(b.textContent + ':' + Math.round(r.width) + 'x' + Math.round(r.height));
+      }
+      return {
+        coarse,
+        overflowX: document.documentElement.scrollWidth - window.innerWidth,
+        barRightClip: barRect.right - window.innerWidth,
+        undersized,
+      };
+    })()`);
+    assertOk(toolbarMob.overflowX <= 0, `mobile host overflow ${toolbarMob.overflowX}px`);
+    assertOk(toolbarMob.barRightClip <= 1, `mobile toolbar clipped right edge by ${toolbarMob.barRightClip}px`);
+    assertOk(!toolbarMob.coarse || toolbarMob.undersized.length === 0, `mobile coarse buttons < 44x44: ${toolbarMob.undersized.join(', ')}`);
+    await saveShot(cdp, outDir, 'toolbar_390x844_rest');
+
+    // --- 3. MV3 Content Script smoke mount ---
+    await setViewport(cdp, 1280, 900, false);
+    await navigate(cdp, `${baseUrl}/app-mv3`);
+    const mv3Mounted = await cdp.evalExpr(`Boolean(document.getElementById('vm-gemini-full-export-bar')?.shadowRoot?.querySelector('.bar'))`);
+    assertOk(mv3Mounted, 'MV3 content.js did not mount Shadow DOM toolbar');
+
+    // --- 4. MV3 Popup (1280x900 + 390x844) ---
+    await navigate(cdp, `${baseUrl}/popup.html`);
+    const popupCheck = await cdp.evalExpr(`(() => {
+      const nativeTitles = document.querySelectorAll('[title]').length;
+      const pill = document.getElementById('tabStatePill').textContent;
+      const tipPE = getComputedStyle(document.getElementById('popup-tooltip')).pointerEvents;
+      const htmlBtn = document.getElementById('btnExportHtml');
+      const r = htmlBtn.getBoundingClientRect();
+      return { nativeTitles, pill, tipPE, primaryVisible: r.bottom <= window.innerHeight && r.width >= 24, overflowX: document.documentElement.scrollWidth - window.innerWidth };
+    })()`);
+    assertOk(popupCheck.nativeTitles === 0, 'popup has native title= attributes');
+    assertOk(popupCheck.pill.includes('18t'), `unexpected popup state pill: ${popupCheck.pill}`);
+    assertOk(popupCheck.tipPE === 'none', 'closed popup tooltip must be pointer-events: none');
+    assertOk(popupCheck.primaryVisible, 'popup primary action not visible above fold');
+    await saveShot(cdp, outDir, 'popup_1280x900_default');
+
+    // Expand Hosted Share settings in popup and test Save & Grant Access
+    const sumRect = await cdp.evalExpr(`(() => {
+      const r = document.querySelector('#shareSettingsPanel summary').getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await cdp.realClick(sumRect.x, sumRect.y);
+    await cdp.evalExpr(`(() => {
+      document.getElementById('shareEndpointInput').value = 'https://share.example.com';
+      document.getElementById('shareLicenseInput').value = 'demo-key-123';
+    })()`);
+    const saveRect = await cdp.evalExpr(`(() => {
+      const el = document.getElementById('saveShareBtn');
+      el.scrollIntoView({ block: 'center' });
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await cdp.realClick(saveRect.x, saveRect.y);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 150))`);
+    const permText = await cdp.evalExpr(`document.getElementById('permStatus').textContent`);
+    assertOk(permText.includes('granted'), `popup permission grant failed: ${permText}`);
+    await saveShot(cdp, outDir, 'popup_1280x900_settings_open');
+
+    await setViewport(cdp, 390, 844, true);
+    await cdp.evalExpr(`window.scrollTo(0, 0)`);
+    const popupMobOverflow = await cdp.evalExpr(`document.documentElement.scrollWidth - window.innerWidth`);
+    assertOk(popupMobOverflow <= 0, `popup mobile overflow ${popupMobOverflow}px`);
+    await saveShot(cdp, outDir, 'popup_390x844_settings_open');
+
+    // --- 5. Generated Offline HTML Archive (105 turns) ---
+    await setViewport(cdp, 1280, 900, false);
+    await navigate(cdp, `${baseUrl}/archive.html`);
+    const archDesk = await cdp.evalExpr(`(() => {
+      const turns = document.querySelectorAll('details.turn').length;
+      const nativeTitles = document.querySelectorAll('[title]').length;
+      const selects = document.querySelectorAll('select').length;
+      const tipPE = getComputedStyle(document.getElementById('uiTooltip')).pointerEvents;
+      const proseMax = getComputedStyle(document.querySelector('.prose p')).maxWidth;
+      return { turns, nativeTitles, selects, tipPE, proseMax, overflowX: document.documentElement.scrollWidth - window.innerWidth };
+    })()`);
+    assertOk(archDesk.turns === 105, `expected 105 turns, got ${archDesk.turns}`);
+    assertOk(archDesk.nativeTitles === 0, 'archive contains native title= attributes');
+    assertOk(archDesk.selects === 0, 'archive uses unexpected <select>');
+    assertOk(archDesk.tipPE === 'none', 'closed archive tooltip must be pointer-events: none');
+    assertOk(archDesk.overflowX <= 0, `archive desktop overflow ${archDesk.overflowX}px`);
+    await saveShot(cdp, outDir, 'archive_1280x900_dark');
+
+    const themeRect = await cdp.evalExpr(`(() => { const r = document.getElementById('themeBtn').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    await cdp.realClick(themeRect.x, themeRect.y);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 260))`);
+    await cdp.hoverAt(0, 0);
+    await saveShot(cdp, outDir, 'archive_1280x900_light');
+    await cdp.realClick(themeRect.x, themeRect.y);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 260))`);
+
+    // Check @media print hides topbar & tooltip
+    await cdp.send('Emulation.setEmulatedMedia', { media: 'print' });
+    const printCheck = await cdp.evalExpr(`({
+      topbar: getComputedStyle(document.querySelector('.topbar')).display,
+      tip: getComputedStyle(document.getElementById('uiTooltip')).display,
+    })`);
+    await cdp.send('Emulation.setEmulatedMedia', { media: '' });
+    assertOk(printCheck.topbar === 'none' && printCheck.tip === 'none', '@media print did not hide archive chrome');
+
+    await setViewport(cdp, 390, 844, true);
+    const archMobOverflow = await cdp.evalExpr(`document.documentElement.scrollWidth - window.innerWidth`);
+    assertOk(archMobOverflow <= 0, `archive mobile overflow ${archMobOverflow}px`);
+    await saveShot(cdp, outDir, 'archive_390x844_dark');
+
+    console.log(
+      `[UI GATES PASS] Gates 1-6 verified across 1280x900 + 390x844 | ` +
+      `toolbar(${toolbarDesk.btnCount} btns, 0 title=, coarse=${toolbarMob.coarse}) | ` +
+      `mv3(mounted=true, popup=ok, perm=granted) | archive(105 turns, 0 overflow, print=ok)`
+    );
+  } finally {
+    if (cdp) cdp.close();
+    if (proc) { try { proc.kill(); } catch { /* ignore */ } }
+    server.close();
+    fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  }
+}
+
+let outDir = '';
+const args = process.argv.slice(2);
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === '--out-dir' && args[i + 1]) outDir = path.resolve(args[++i]);
+}
+runAudit(outDir).catch(err => {
+  console.error(err.message || err);
+  process.exit(1);
+});
