@@ -23,6 +23,15 @@ function toOriginPatternFromUrl(rawUrl) {
   }
 }
 
+function isSafeHttpUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || ''));
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 function isBuiltInImageHost(hostname) {
   const host = String(hostname || '').toLowerCase();
   if (host === 'gemini.google.com') return true;
@@ -145,8 +154,8 @@ async function handlePostSharePayload(message) {
     } catch (err) {
       return { ok: false, error: `Invalid JSON response from share endpoint: ${err.message}` };
     }
-    if (!data || !data.url) {
-      return { ok: false, error: 'Share endpoint did not return a url field.' };
+    if (!data || !data.url || !isSafeHttpUrl(data.url)) {
+      return { ok: false, error: 'Share endpoint did not return a valid http(s) url field.' };
     }
     return { ok: true, data };
   } catch (err) {
@@ -162,7 +171,7 @@ async function handlePostSharePayload(message) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (sender && sender.id && chrome.runtime.id && sender.id !== chrome.runtime.id) {
+  if (!sender || !chrome.runtime.id || sender.id !== chrome.runtime.id) {
     return undefined;
   }
   if (!message || typeof message.type !== 'string') return undefined;

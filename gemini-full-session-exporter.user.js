@@ -60,6 +60,26 @@
     }
   }
 
+  const PRIVATE_PREF_KEYS = new Set([
+    'vm_gemini_share_endpoint_v1',
+    'vm_gemini_share_token_v1',
+    'vm_gemini_share_license_v1',
+    'vm_gemini_share_ttl_v1',
+  ]);
+
+  function isPrivatePrefKey(key) {
+    return PRIVATE_PREF_KEYS.has(key);
+  }
+
+  function isSafeHttpUrl(rawUrl) {
+    try {
+      const u = new URL(String(rawUrl || ''));
+      return u.protocol === 'https:' || u.protocol === 'http:';
+    } catch {
+      return false;
+    }
+  }
+
   function gmBlobToDataUrl(blob) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -109,6 +129,7 @@
           if (val !== undefined && val !== null) return val;
         }
       } catch { /* ignore */ }
+      if (isPrivatePrefKey(key)) return defaultValue;
       const raw = safeLocalGet(key);
       return raw !== null ? raw : defaultValue;
     },
@@ -120,6 +141,7 @@
           if (val !== undefined && val !== null) return val;
         }
       } catch { /* ignore */ }
+      if (isPrivatePrefKey(key)) return defaultValue;
       const raw = safeLocalGet(key);
       return raw !== null ? raw : defaultValue;
     },
@@ -128,28 +150,32 @@
       try {
         if (typeof GM_setValue === 'function') GM_setValue(key, value);
       } catch { /* ignore */ }
-      safeLocalSet(key, typeof value === 'string' ? value : JSON.stringify(value));
+      if (!isPrivatePrefKey(key)) {
+        safeLocalSet(key, typeof value === 'string' ? value : JSON.stringify(value));
+      }
     },
 
     setPrefSync(key, value) {
       try {
         if (typeof GM_setValue === 'function') GM_setValue(key, value);
       } catch { /* ignore */ }
-      safeLocalSet(key, typeof value === 'string' ? value : JSON.stringify(value));
+      if (!isPrivatePrefKey(key)) {
+        safeLocalSet(key, typeof value === 'string' ? value : JSON.stringify(value));
+      }
     },
 
     async deletePref(key) {
       try {
         if (typeof GM_deleteValue === 'function') GM_deleteValue(key);
       } catch { /* ignore */ }
-      safeLocalRemove(key);
+      if (!isPrivatePrefKey(key)) safeLocalRemove(key);
     },
 
     deletePrefSync(key) {
       try {
         if (typeof GM_deleteValue === 'function') GM_deleteValue(key);
       } catch { /* ignore */ }
-      safeLocalRemove(key);
+      if (!isPrivatePrefKey(key)) safeLocalRemove(key);
     },
 
     onPrefChanged(_callback) {
@@ -183,8 +209,8 @@
             }
             try {
               const parsed = JSON.parse(resp.responseText || '{}');
-              if (!parsed.url) {
-                reject(new Error('Share endpoint did not return a url field.'));
+              if (!parsed.url || !isSafeHttpUrl(parsed.url)) {
+                reject(new Error('Share endpoint did not return a valid http(s) url field.'));
                 return;
               }
               resolve(parsed);
@@ -2322,7 +2348,7 @@ ${getStandaloneArchiveScript()}
   @page {
     size: A4; margin: 22mm 24mm 22mm; background: var(--page-bg);
     @bottom-left {
-      content: "${escapeHtml(session.title).replace(/"/g, '\\"')}";
+      content: "${escapeHtml(session.title).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}";
       font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
       font-size: 9pt; color: var(--muted);
     }
@@ -2644,10 +2670,16 @@ ${getStandaloneArchiveScript()}
         const ttlLabel = cfg.ttlDays === 0 ? 'Never' : `${cfg.ttlDays}d`;
         setStatus(`Uploading share link (${ttlLabel})…`);
         const res = await uploadHtmlShare(html, cfg.endpoint, cfg.token, cfg.ttlDays, cfg.licenseKey);
-        const copied = await copyTextToClipboard(res.url);
+        let safeShareUrl = '';
+        try {
+          const parsedShare = new URL(String(res?.url || ''));
+          if (parsedShare.protocol === 'https:' || parsedShare.protocol === 'http:') safeShareUrl = parsedShare.toString();
+        } catch { /* invalid URL */ }
+        if (!safeShareUrl) throw new Error('Share endpoint returned an invalid URL scheme.');
+        const copied = await copyTextToClipboard(safeShareUrl);
         setStatus(`${copied ? 'Link copied' : 'Link ready'} (${ttlLabel}) · ${s.userTurns}U · ${s.modelTurns}G${scrubSuffix}`);
         uiApi?.showFallbackAction('Open Link', () => {
-          window.open(res.url, '_blank', 'noopener,noreferrer');
+          window.open(safeShareUrl, '_blank', 'noopener,noreferrer');
         }, 'Open your hosted HTML share link in a new tab');
       } else {
         setStatus('Building HTML archive…');

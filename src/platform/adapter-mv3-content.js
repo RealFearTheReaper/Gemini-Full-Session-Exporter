@@ -26,6 +26,26 @@
     }
   }
 
+  const PRIVATE_PREF_KEYS = new Set([
+    'vm_gemini_share_endpoint_v1',
+    'vm_gemini_share_token_v1',
+    'vm_gemini_share_license_v1',
+    'vm_gemini_share_ttl_v1',
+  ]);
+
+  function isPrivatePrefKey(key) {
+    return PRIVATE_PREF_KEYS.has(key);
+  }
+
+  function isSafeHttpUrl(rawUrl) {
+    try {
+      const u = new URL(String(rawUrl || ''));
+      return u.protocol === 'https:' || u.protocol === 'http:';
+    } catch {
+      return false;
+    }
+  }
+
   const mv3PrefCache = new Map();
 
   function hasChromeStorage() {
@@ -57,6 +77,7 @@
         } catch { /* fall through */ }
       }
       if (mv3PrefCache.has(key)) return mv3PrefCache.get(key);
+      if (isPrivatePrefKey(key)) return defaultValue;
       const raw = safeLocalGet(key);
       if (raw !== null) {
         mv3PrefCache.set(key, raw);
@@ -67,6 +88,7 @@
 
     getPrefSync(key, defaultValue = null) {
       if (mv3PrefCache.has(key)) return mv3PrefCache.get(key);
+      if (isPrivatePrefKey(key)) return defaultValue;
       const raw = safeLocalGet(key);
       return raw !== null ? raw : defaultValue;
     },
@@ -78,7 +100,9 @@
           await chrome.storage.local.set({ [key]: value });
         } catch { /* ignore */ }
       }
-      safeLocalSet(key, typeof value === 'string' ? value : JSON.stringify(value));
+      if (!isPrivatePrefKey(key)) {
+        safeLocalSet(key, typeof value === 'string' ? value : JSON.stringify(value));
+      }
     },
 
     setPrefSync(key, value) {
@@ -88,7 +112,9 @@
           chrome.storage.local.set({ [key]: value }).catch(() => {});
         } catch { /* ignore */ }
       }
-      safeLocalSet(key, typeof value === 'string' ? value : JSON.stringify(value));
+      if (!isPrivatePrefKey(key)) {
+        safeLocalSet(key, typeof value === 'string' ? value : JSON.stringify(value));
+      }
     },
 
     async deletePref(key) {
@@ -98,7 +124,7 @@
           await chrome.storage.local.remove(key);
         } catch { /* ignore */ }
       }
-      safeLocalRemove(key);
+      if (!isPrivatePrefKey(key)) safeLocalRemove(key);
     },
 
     deletePrefSync(key) {
@@ -108,7 +134,7 @@
           chrome.storage.local.remove(key).catch(() => {});
         } catch { /* ignore */ }
       }
-      safeLocalRemove(key);
+      if (!isPrivatePrefKey(key)) safeLocalRemove(key);
     },
 
     onPrefChanged(callback) {
@@ -137,11 +163,11 @@
 
     async requestEndpointOrigin(originPattern) {
       if (!originPattern) return { ok: false, granted: false, error: 'Invalid HTTPS endpoint origin.' };
+      // Host permissions are requested synchronously in popup.js during a direct click gesture;
+      // content scripts only check whether access is already granted.
       try {
         const check = await sendRuntimeMessage({ type: 'GFSE_CHECK_ENDPOINT_ORIGIN', originPattern });
-        if (check && check.granted) return { ok: true, granted: true };
-        const req = await sendRuntimeMessage({ type: 'GFSE_REQUEST_ENDPOINT_ORIGIN', originPattern });
-        return req || { ok: false, granted: false, error: 'Permission request returned no response.' };
+        return check || { ok: false, granted: false, error: 'Permission check returned no response.' };
       } catch (err) {
         return { ok: false, granted: false, error: err?.message || String(err) };
       }
@@ -160,8 +186,8 @@
         if (resp?.needsPermission) err.needsPermission = true;
         throw err;
       }
-      if (!resp.data || !resp.data.url) {
-        throw new Error('Share endpoint did not return a url field.');
+      if (!resp.data || !resp.data.url || !isSafeHttpUrl(resp.data.url)) {
+        throw new Error('Share endpoint did not return a valid http(s) url field.');
       }
       return resp.data;
     },
@@ -169,7 +195,7 @@
     registerCommands(handlers) {
       if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.onMessage) return;
       chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-        if (sender && sender.id && chrome.runtime.id && sender.id !== chrome.runtime.id) return undefined;
+        if (!sender || !chrome.runtime.id || sender.id !== chrome.runtime.id) return undefined;
         if (!message || typeof message.type !== 'string') return undefined;
 
         if (message.type === 'GFSE_PING') {

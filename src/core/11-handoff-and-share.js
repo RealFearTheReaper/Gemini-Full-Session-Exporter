@@ -125,10 +125,16 @@
         const ttlLabel = cfg.ttlDays === 0 ? 'Never' : `${cfg.ttlDays}d`;
         setStatus(`Uploading share link (${ttlLabel})…`);
         const res = await uploadHtmlShare(html, cfg.endpoint, cfg.token, cfg.ttlDays, cfg.licenseKey);
-        const copied = await copyTextToClipboard(res.url);
+        let safeShareUrl = '';
+        try {
+          const parsedShare = new URL(String(res?.url || ''));
+          if (parsedShare.protocol === 'https:' || parsedShare.protocol === 'http:') safeShareUrl = parsedShare.toString();
+        } catch { /* invalid URL */ }
+        if (!safeShareUrl) throw new Error('Share endpoint returned an invalid URL scheme.');
+        const copied = await copyTextToClipboard(safeShareUrl);
         setStatus(`${copied ? 'Link copied' : 'Link ready'} (${ttlLabel}) · ${s.userTurns}U · ${s.modelTurns}G${scrubSuffix}`);
         uiApi?.showFallbackAction('Open Link', () => {
-          window.open(res.url, '_blank', 'noopener,noreferrer');
+          window.open(safeShareUrl, '_blank', 'noopener,noreferrer');
         }, 'Open your hosted HTML share link in a new tab');
       } else {
         setStatus('Building HTML archive…');

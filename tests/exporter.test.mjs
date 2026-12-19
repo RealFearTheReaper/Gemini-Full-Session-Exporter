@@ -279,3 +279,155 @@ test('dual build is byte-for-byte deterministic', () => {
     assert.ok(a.mv3Files[key].equals(b.mv3Files[key]), `MV3 file ${key} not deterministic`);
   }
 });
+
+test('both platform adapters isolate share credentials away from page localStorage', async () => {
+  for (const adapterRel of ['src/platform/adapter-userscript.js', 'src/platform/adapter-mv3-content.js']) {
+    const lsMap = new Map();
+    const gmMap = new Map();
+    const chromeMap = new Map();
+    const src = fs.readFileSync(path.join(REPO_DIR, adapterRel), 'utf8') +
+      '\n' + fs.readFileSync(path.join(REPO_DIR, 'src/core/00-constants-and-prefs.js'), 'utf8');
+    const api = vm.runInNewContext(
+      `(() => { 'use strict';\n${src}\nreturn { PlatformAdapter, saveShareConfig, loadShareConfig, savePrefs };\n})()`,
+      {
+        URL, Date, Math, JSON, Number, String, Boolean, Array, Set, Map, Error, Promise,
+        encodeURIComponent, setTimeout, clearTimeout, console,
+        localStorage: {
+          getItem: k => lsMap.has(k) ? lsMap.get(k) : null,
+          setItem: (k, v) => lsMap.set(k, String(v)),
+          removeItem: k => lsMap.delete(k),
+        },
+        GM_getValue: (k, d) => gmMap.has(k) ? gmMap.get(k) : d,
+        GM_setValue: (k, v) => gmMap.set(k, v),
+        GM_deleteValue: k => gmMap.delete(k),
+        chrome: {
+          runtime: { id: 'test-ext', sendMessage: async () => ({ ok: true }), onMessage: { addListener() {} } },
+          storage: {
+            local: {
+              get: async k => ({ [k]: chromeMap.get(k) }),
+              set: async o => Object.entries(o).forEach(([k, v]) => chromeMap.set(k, v)),
+              remove: async k => chromeMap.delete(k),
+            },
+            onChanged: { addListener() {}, removeListener() {} },
+          },
+        },
+      }
+    );
+    api.saveShareConfig('https://share.example.com', 'secret-tok', 30, 'secret-lic');
+    api.savePrefs({ privacyScrub: true });
+    for (const shareKey of ['vm_gemini_share_endpoint_v1', 'vm_gemini_share_token_v1', 'vm_gemini_share_license_v1', 'vm_gemini_share_ttl_v1']) {
+      assert.equal(lsMap.has(shareKey), false, `${adapterRel} leaked ${shareKey} into localStorage`);
+    }
+    assert.equal(lsMap.has('vm_gemini_full_export_prefs_v1'), true, `${adapterRel} should persist non-sensitive prefs`);
+    assert.equal(await api.PlatformAdapter.getPref('vm_gemini_share_token_v1', ''), 'secret-tok');
+    assert.equal(await api.PlatformAdapter.getPref('vm_gemini_share_license_v1', ''), 'secret-lic');
+  }
+});
+
+test('MV3 service worker enforces fail-closed sender.id, origin gating, base64 fetch, and safe share URL', async () => {
+  const swSrc = fs.readFileSync(path.join(REPO_DIR, 'src/platform/mv3-service-worker.js'), 'utf8');
+  let onMsgListener = null;
+  const grantedOrigins = new Set();
+  let lastFetch = null;
+  let nextFetchResp = null;
+
+  vm.runInNewContext(swSrc, {
+    URL, AbortController, Uint8Array, ArrayBuffer, Buffer, btoa, setTimeout, clearTimeout, console,
+    fetch: async (url, opts) => {
+      lastFetch = { url, opts };
+      return nextFetchResp;
+    },
+    chrome: {
+      runtime: {
+        id: 'ext-123',
+        onMessage: { addListener: fn => { onMsgListener = fn; } },
+      },
+      commands: { onCommand: { addListener() {} } },
+      tabs: { query: async () => [], sendMessage: async () => ({}) },
+      permissions: {
+        contains: async ({ origins }) => origins.every(o => grantedOrigins.has(o)),
+        request: async ({ origins }) => { origins.forEach(o => grantedOrigins.add(o)); return true; },
+      },
+    },
+  }, { filename: 'mv3-service-worker.js' });
+
+  assert.equal(typeof onMsgListener, 'function');
+  const send = (msg, sender = { id: 'ext-123' }) => new Promise(resolve => {
+    let settled = false;
+    const ret = onMsgListener(msg, sender, resp => { settled = true; resolve({ ret, resp }); });
+    if (ret !== true && !settled) resolve({ ret, resp: undefined });
+  });
+
+  // Fail-closed sender check
+  const missingSender = await send({ type: 'GFSE_CHECK_ENDPOINT_ORIGIN', originPattern: 'https://share.example.com/*' }, {});
+  assert.equal(missingSender.ret, undefined);
+  assert.equal(missingSender.resp, undefined);
+  const wrongSender = await send({ type: 'GFSE_CHECK_ENDPOINT_ORIGIN', originPattern: 'https://share.example.com/*' }, { id: 'evil' });
+  assert.equal(wrongSender.resp, undefined);
+
+  // Blocked non-allowlisted image host before permission
+  const imgDenied = await send({ type: 'GFSE_FETCH_IMAGE_DATA_URL', url: 'https://untrusted.example.com/pic.png' });
+  assert.equal(imgDenied.resp.ok, false);
+
+  // Allowed Google image host returns base64 data URL
+  const pngBytes = new Uint8Array([137, 80, 78, 71]);
+  nextFetchResp = {
+    ok: true,
+    status: 200,
+    headers: { get: () => 'image/png' },
+    arrayBuffer: async () => pngBytes.buffer,
+  };
+  const imgOk = await send({ type: 'GFSE_FETCH_IMAGE_DATA_URL', url: 'https://lh3.googleusercontent.com/abc' });
+  assert.equal(imgOk.resp.ok, true);
+  assert.equal(imgOk.resp.dataUrl, `data:image/png;base64,${Buffer.from(pngBytes).toString('base64')}`);
+
+  // Share blocked without origin permission
+  const shareDenied = await send({
+    type: 'GFSE_POST_SHARE_PAYLOAD',
+    url: 'https://share.example.com/api/share?ttl_days=7',
+    originPattern: 'https://share.example.com/*',
+    headers: { Authorization: 'Bearer tok', 'X-Extra-Header': 'drop-me' },
+    htmlContent: '<html></html>',
+  });
+  assert.equal(shareDenied.resp.ok, false);
+  assert.equal(shareDenied.resp.needsPermission, true);
+
+  // Grant permission synchronously, then reject javascript: URL response
+  const grantRes = await send({ type: 'GFSE_REQUEST_ENDPOINT_ORIGIN', originPattern: 'https://share.example.com/*' });
+  assert.equal(grantRes.resp.granted, true);
+  nextFetchResp = { ok: true, status: 200, text: async () => JSON.stringify({ url: 'javascript:alert(1)' }) };
+  const badUrlRes = await send({
+    type: 'GFSE_POST_SHARE_PAYLOAD',
+    url: 'https://share.example.com/api/share?ttl_days=7',
+    originPattern: 'https://share.example.com/*',
+    headers: { Authorization: 'Bearer tok', 'X-License-Key': 'lic', 'X-Extra-Header': 'drop-me' },
+    htmlContent: '<html></html>',
+  });
+  assert.equal(badUrlRes.resp.ok, false);
+  assert.equal(lastFetch.opts.headers['X-Extra-Header'], undefined);
+  assert.equal(lastFetch.opts.headers['X-License-Key'], 'lic');
+
+  // Valid HTTPS URL succeeds
+  nextFetchResp = { ok: true, status: 200, text: async () => JSON.stringify({ url: 'https://share.example.com/s/abc12345' }) };
+  const okShare = await send({
+    type: 'GFSE_POST_SHARE_PAYLOAD',
+    url: 'https://share.example.com/api/share?ttl_days=7',
+    originPattern: 'https://share.example.com/*',
+    headers: { Authorization: 'Bearer tok' },
+    htmlContent: '<html></html>',
+  });
+  assert.equal(okShare.resp.ok, true);
+  assert.equal(okShare.resp.data.url, 'https://share.example.com/s/abc12345');
+});
+
+test('PDF @bottom-left escapes backslashes and quotes in session title', () => {
+  const h = loadCoreHarness();
+  const pdf = h.buildPrintablePdfHtml({
+    title: 'Path C:\\foo "bar"',
+    exportedAt: '2026-12-19T10:00:00.000Z',
+    privacyScrubbed: false,
+    stats: { userTurns: 0, modelTurns: 0, embeddedImages: 0 },
+    turns: [],
+  }, 'test', h.DEFAULT_PREFS);
+  assert.ok(pdf.includes('content: "Path C:\\\\foo &quot;bar&quot;";') || pdf.includes('content: "Path C:\\\\foo \\"bar\\"";'));
+});

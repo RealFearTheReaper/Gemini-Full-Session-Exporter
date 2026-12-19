@@ -66,7 +66,7 @@
   @page {
     size: A4; margin: 22mm 24mm 22mm; background: var(--page-bg);
     @bottom-left {
-      content: "${escapeHtml(session.title).replace(/"/g, '\\"')}";
+      content: "${escapeHtml(session.title).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}";
       font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
       font-size: 9pt; color: var(--muted);
     }
