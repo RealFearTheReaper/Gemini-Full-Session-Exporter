@@ -1,6 +1,6 @@
 # Chrome Web Store Listing — CleanRoom Session Exporter for Gemini
 
-> Last Updated: 2026-12-19
+> Last Updated: 2026-12-20
 
 ## Store Listing
 
@@ -20,15 +20,16 @@ Print or share low-density PDFs in dark mode for screens or switch to a black-to
 Protect sensitive details before sharing with 1-click Privacy Scrub, which masks emails, phone numbers, local home folder paths, IPv4 addresses, API keys, and your own custom words right inside your browser.
 Avoid context drift with a live turn counter and 1-click Clean-Room Handoff that prepares or launches a fresh Gemini tab with your active summary pre-filled.
 Control exports from either the movable floating toolbar on Gemini or the browser toolbar popup with keyboard shortcuts (Alt+Shift+E to export HTML, Alt+Shift+H for handoff, Alt+Shift+G to toggle the toolbar).
-Optionally connect your own HTTPS share service in Settings to upload scrubbed HTML snapshots and copy a link with selectable expiry (1 day, 7 days, 30 days, or permanent).
+Optionally connect CleanRoom Pro (https://share.fearthereaper.dev with a CLNRM license key and 1-day, 7-day, or 30-day auto-expiry) or your own self-hosted HTTPS share service in Settings to upload scrubbed HTML snapshots and copy a shareable link.
 
 How to use:
 Open any Google Gemini conversation. Click the floating toolbar or the CleanRoom Exporter icon in your browser bar. Toggle Privacy Scrub on when sharing publicly, then choose HTML, PDF, JSON, or Clean-Room Handoff.
 
 Privacy first:
-All core exports and redaction run entirely inside your browser. There is no analytics, telemetry, or ad tracking. Network uploads occur only when you enter your own HTTPS share URL, approve browser access for that single domain, and explicitly click Share Link.
+All core exports and redaction run entirely inside your browser. There is no analytics, telemetry, or ad tracking. Network uploads occur only when you enter an HTTPS share URL in Settings, approve browser access for that single domain, and explicitly click Share Link.
 
 Support:
+support@fearthereaper.dev
 https://github.com/RealFearTheReaper/Gemini-Full-Session-Exporter/issues
 
 **Category**
@@ -42,12 +43,20 @@ English
 
 ## Graphics & Assets
 
+Generate all Chrome Web Store PNG assets deterministically (`24-bit RGB`, `colorType=2`, alpha stripped per Chrome Web Store upload spec) via:
+
+```bash
+node tools/generate-cws-assets.mjs
+```
+
 | Asset | Dimensions | Status | Filename |
 | :--- | :--- | :--- | :--- |
-| Store Icon [REQUIRED] | 128×128 PNG | ✅ Ready | `dist/chrome-mv3/icons/icon-128.png` |
-| Screenshot 1 [REQUIRED] | 1280×800 | ⬜ Capture from live Gemini tab before upload | |
-| Screenshot 2 [RECOMMENDED] | 1280×800 | ⬜ Popup + Privacy Scrub view | |
-| Screenshot 3 [RECOMMENDED] | 1280×800 | ⬜ Generated dark-first HTML archive | |
+| Store Icon [REQUIRED] | 128x128 PNG | Ready | `dist/chrome-mv3/icons/icon-128.png` |
+| Screenshot 1 [REQUIRED] | 1280x800 PNG (24-bit RGB) | Ready | `store-assets/cws-01-toolbar-and-handoff-1280x800.png` |
+| Screenshot 2 [RECOMMENDED] | 1280x800 PNG (24-bit RGB) | Ready | `store-assets/cws-02-mv3-popup-and-privacy-scrub-1280x800.png` |
+| Screenshot 3 [RECOMMENDED] | 1280x800 PNG (24-bit RGB) | Ready | `store-assets/cws-03-offline-html-archive-and-print-1280x800.png` |
+| Screenshot 4 [RECOMMENDED] | 1280x800 PNG (24-bit RGB) | Ready | `store-assets/cws-04-ephemeral-hosted-share-1280x800.png` |
+| Small Promo Tile [RECOMMENDED] | 440x280 PNG (24-bit RGB) | Ready | `store-assets/cws-promo-small-440x280.png` |
 
 ## Permissions Justification
 
@@ -57,12 +66,12 @@ English
 | `https://gemini.google.com/*` | host_permissions | Mounts the export toolbar on Gemini chat pages, reads visible conversation content when exporting, and pre-fills the composer during a Clean-Room Handoff. |
 | `https://*.googleusercontent.com/*` | host_permissions | Downloads the user's conversation images into base64 data URIs so exported HTML and PDF archives work completely offline. |
 | `https://*.ggpht.com/*` | host_permissions | Downloads Google-hosted thumbnails and images embedded inside Gemini chats for offline archiving. |
-| `https://*/*` | optional_host_permissions | Requested dynamically only when a user configures their own HTTPS share endpoint URL and clicks Save & Grant Access. Never requested at install time. |
+| `https://*/*` | optional_host_permissions | Requested dynamically only when a user configures an HTTPS share endpoint URL and clicks Save & Grant Access. Never requested at install time. |
 
 ## Privacy & Data Use
 
 ### Data Collection
-**Does the extension collect user data?** No (developer collects zero data; optional upload sends user-selected HTML solely to the user's own configured HTTPS endpoint on explicit click).
+**Does the extension collect user data?** No (default exports process 100% locally in the browser; optional Hosted Share sends user-selected HTML solely to the user-configured HTTPS endpoint on explicit click).
 
 ### Data Use Certification
 - [x] Data is NOT sold to third parties
@@ -70,7 +79,8 @@ English
 - [x] Data is NOT used for creditworthiness or lending purposes
 
 ## Privacy Policy
-`https://github.com/RealFearTheReaper/Gemini-Full-Session-Exporter/blob/main/PRIVACY.md`
+- **Canonical Web Privacy Policy URL:** `https://fearthereaper.dev/privacy/`
+- **Repository Mirror:** `https://github.com/RealFearTheReaper/Gemini-Full-Session-Exporter/blob/main/PRIVACY.md`
 
 ## Distribution
 - **Visibility:** Public
@@ -78,11 +88,13 @@ English
 
 ## Developer Info
 - **Publisher Name:** RealFearTheReaper
-- **Support URL:** https://github.com/RealFearTheReaper/Gemini-Full-Session-Exporter/issues
-- **Homepage URL:** https://github.com/RealFearTheReaper/Gemini-Full-Session-Exporter
+- **Homepage / Official URL:** https://fearthereaper.dev
+- **Support Email:** support@fearthereaper.dev
+- **Support / Issue Tracker URL:** https://github.com/RealFearTheReaper/Gemini-Full-Session-Exporter/issues
+- **Source Repository:** https://github.com/RealFearTheReaper/Gemini-Full-Session-Exporter
 
 ## Version History
 
 | Version | Date | Changes | Status |
 | :--- | :--- | :--- | :--- |
-| 1.7.0 | 2026-12-19 | Initial Chrome MV3 release built from shared modular codebase with Userscript `v1.7.0` | Draft |
+| 1.7.0 | 2026-12-19 | Initial Chrome MV3 release built from shared modular codebase with Userscript `v1.7.0` (`dist/cleanroom-session-exporter-mv3-v1.7.0.zip`) | Ready for CWS Submission |
