@@ -5,3 +5,4 @@ desktop.ini
 *.log
 .vscode/
 .tmp-ui-audit/
+store-assets/
