@@ -436,6 +436,10 @@
   // 1. DOM & Shadow-DOM Traversal Helpers (Trusted Types Safe)
   // =========================================================================
 
+  const ICON_LIGATURE_RE = /^(?:link|open_in_new|arrow_outward|arrow_forward|arrow_right_alt|subdirectory_arrow_right|redo|undo|reply|help|help_outline|info|info_outline|expand_more|expand_less|chevron_right|chevron_left|keyboard_arrow_down|keyboard_arrow_up|keyboard_arrow_right|public|language|search|content_copy|check|close|more_vert|more_horiz|thumb_up|thumb_down|volume_up|auto_awesome|spark|edit|share|download)$/i;
+
+  const ACTION_CHROME_LABEL_RE = /^(?:copy|copy code|copy table|copy response|copied|share|export to sheets|open in docs|open in colab|listen|read aloud|stop|good response|bad response|modify response|more|more options|show drafts|hide drafts|show thinking|hide thinking|retry|regenerate|edit|cancel|submit|send|google it|search google|double-check response|sources|view sources|show more|show less)$/i;
+
   function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
   }
@@ -485,6 +489,69 @@
       .trim();
   }
 
+  function isIconLigatureText(str) {
+    const t = String(str ?? '').trim();
+    return Boolean(t) && ICON_LIGATURE_RE.test(t);
+  }
+
+  function isKnownActionChromeLabel(str) {
+    const t = String(str ?? '').replace(/\s+/g, ' ').trim();
+    return Boolean(t) && ACTION_CHROME_LABEL_RE.test(t);
+  }
+
+  function extractCleanUiText(root, { stripQuestionMarkBadge = false, allowRootAriaHidden = false } = {}) {
+    if (!root) return '';
+    const skippedTags = new Set([
+      'script', 'style', 'noscript', 'template', 'svg',
+      'mat-icon', 'gem-icon', 'gem-icon-button', 'mat-ripple',
+      'mat-progress-spinner', 'mat-progress-bar',
+    ]);
+
+    function walk(node, isRoot) {
+      if (!node) return '';
+      if (node.nodeType === Node.TEXT_NODE) return node.nodeValue || '';
+      if (node.nodeType !== Node.ELEMENT_NODE) return '';
+      if (node.id === UI_ID) return '';
+
+      const tag = node.tagName.toLowerCase();
+      if (skippedTags.has(tag)) return '';
+
+      if ((!isRoot || !allowRootAriaHidden) && node.getAttribute('aria-hidden') === 'true') {
+        return '';
+      }
+
+      const cls = typeof node.className === 'string' ? node.className : '';
+      if (/\b(cdk-visually-hidden|visually-hidden|sr-only|screen-reader-model-response-label)\b/i.test(cls)) {
+        return '';
+      }
+      if (/\b(material-icons|material-symbols|google-symbols)\b/i.test(cls)) {
+        return '';
+      }
+
+      if (!isRoot && stripQuestionMarkBadge && node.children.length === 0) {
+        const leaf = (node.textContent || '').trim();
+        if (leaf === '?') return '';
+      }
+
+      if (!isRoot && node.children.length === 0 && isIconLigatureText(node.textContent || '')) {
+        if (/\bicon\b/i.test(cls) || tag === 'i') return '';
+      }
+
+      const childHost = (node.shadowRoot && node.shadowRoot.childNodes.length > 0)
+        ? node.shadowRoot
+        : node;
+      let acc = '';
+      for (const ch of childHost.childNodes) {
+        acc += walk(ch, false);
+      }
+      return acc;
+    }
+
+    const raw = walk(root, true).replace(/\s+/g, ' ').trim();
+    if (!raw || isIconLigatureText(raw)) return '';
+    return raw;
+  }
+
   function formatExportTimestamp(isoStr, { dateOnly = false } = {}) {
     const d = new Date(isoStr);
     if (dateOnly) {
@@ -509,7 +576,7 @@
       'script', 'style', 'noscript', 'template', 'iframe',
       'button', 'mat-icon', 'gem-icon', 'gem-icon-button',
       'mat-ripple', 'mat-progress-spinner', 'mat-progress-bar',
-      'source-footnote', 'tts-control', 'message-actions',
+      'tts-control', 'message-actions',
       'response-actions', 'thumb-up-button', 'thumb-down-button',
       'copy-button', 'share-button',
     ]);
@@ -668,7 +735,7 @@
   }
 
   // =========================================================================
-  // 3. Auto-Scroll History Loader & Thinking Panel Expander
+  // 3. Auto-Scroll History Loader, Thinking Expander & Inline Definition Harvester
   // =========================================================================
 
   function findChatScroller() {
@@ -816,6 +883,90 @@
     }
   }
 
+  async function harvestInlineExpansions(setStatus) {
+    const defsMap = new WeakMap();
+    try {
+      const proseScopes = queryAllDeep(document, 'message-content p, message-content li, message-content td, message-content blockquote');
+      const candidates = [];
+      const seen = new Set();
+
+      for (const scope of proseScopes) {
+        if (scope.closest && scope.closest('model-thoughts, thought-content, spark-thinking-steps, code-block, pre')) continue;
+        const btns = queryAllDeep(scope, 'button, [role="button"]');
+        for (const btn of btns) {
+          if (seen.has(btn)) continue;
+          seen.add(btn);
+          if (btn.closest && btn.closest('source-footnote, sources-carousel-inline, [class*="source" i], [class*="citation" i], [class*="footnote" i]')) continue;
+          if (queryAllDeep(btn, 'img').some(isContentImage)) continue;
+          const term = extractCleanUiText(btn, { stripQuestionMarkBadge: true });
+          if (!term || term.length > 72 || isKnownActionChromeLabel(term) || /^[^\n]{1,48}\s\+\s*\d+$/.test(term) || /^\[\d+\]$/.test(term)) continue;
+          candidates.push({ btn, term });
+        }
+      }
+
+      const limit = Math.min(candidates.length, 15);
+      for (let i = 0; i < limit; i++) {
+        const { btn, term } = candidates[i];
+        const directAttr =
+          btn.getAttribute('data-definition') ||
+          btn.getAttribute('definition') ||
+          btn.getAttribute('data-tooltip') ||
+          btn.getAttribute('mattooltip') ||
+          btn.getAttribute('aria-description') || '';
+        if (directAttr.trim()) {
+          defsMap.set(btn, cleanText(directAttr));
+          continue;
+        }
+
+        const overlayRoot = document.querySelector('.cdk-overlay-container');
+        const beforeOverlay = overlayRoot ? cleanText(overlayRoot.innerText || overlayRoot.textContent || '') : '';
+        const parentEl = btn.parentElement;
+        const beforeParent = parentEl ? extractCleanUiText(parentEl, { stripQuestionMarkBadge: true }) : '';
+
+        if (typeof setStatus === 'function' && limit > 2) {
+          setStatus(`Capturing inline definitions (${i + 1}/${limit})…`);
+        }
+
+        try {
+          btn.click();
+          await sleep(85);
+
+          let foundDef = '';
+          if (overlayRoot) {
+            const panes = Array.from(overlayRoot.querySelectorAll('.cdk-overlay-pane, [role="tooltip"], [role="dialog"]'));
+            for (const pane of panes) {
+              const txt = extractCleanUiText(pane);
+              if (txt && txt !== term && txt !== beforeOverlay && txt.length >= 6 && txt.length <= 360) {
+                foundDef = txt.startsWith(term) ? txt.slice(term.length).replace(/^[\s:—–-]+/, '').trim() || txt : txt;
+              }
+            }
+          }
+          if (!foundDef && parentEl) {
+            const afterParent = extractCleanUiText(parentEl, { stripQuestionMarkBadge: true });
+            if (afterParent && afterParent.length > beforeParent.length + 5) {
+              const diff = afterParent.replace(beforeParent, '').replace(/^[\s?:—–-]+/, '').trim();
+              if (diff.length >= 6 && diff.length <= 360) foundDef = diff;
+            }
+          }
+          if (foundDef) defsMap.set(btn, foundDef);
+
+          if (btn.getAttribute('aria-expanded') === 'true') {
+            btn.click();
+          } else {
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+            document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Escape', code: 'Escape', bubbles: true }));
+          }
+          await sleep(35);
+        } catch {
+          // Non-fatal: term text itself is still preserved during HTML serialization.
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+    return defsMap;
+  }
+
   // =========================================================================
   // 4. Image Embedding Pipeline (CORS-Bypassing via PlatformAdapter)
   // =========================================================================
@@ -922,8 +1073,26 @@
   }
 
   // =========================================================================
-  // 5. Safe Semantic HTML Serializer (from live Gemini DOM)
+  // 4B. Rich Gemini Component Extractors (Timeline, Sequence, Expansion, Citations, Figures, Elicitations)
   // =========================================================================
+
+  const INLINE_CONTEXT_TAGS = new Set([
+    'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+    'a', 'strong', 'b', 'em', 'i', 'del', 's', 'u',
+    'sub', 'sup', 'mark', 'code', 'summary', 'dt', 'time',
+  ]);
+
+  const BLOCK_HTML_RE = /<(?:p|div|ul|ol|li|table|thead|tbody|tfoot|tr|figure|blockquote|pre|h[1-6]|section|article|details|hr)\b/i;
+
+  const DATE_HINT_RE = /\b(?:\d{3,4}|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|q[1-4]|century|bc|bce|ad|ce|present|early|mid|late)\b/i;
+
+  const SIMPLE_PROSE_CONTAINERS = new Set([
+    'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+    'ul', 'ol', 'li', 'blockquote',
+    'strong', 'b', 'em', 'i', 'del', 's', 'u', 'sub', 'sup', 'mark', 'code', 'time',
+    'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'dl', 'dt', 'dd', 'figcaption',
+    'details', 'summary', 'a',
+  ]);
 
   function extractCodeBlockHtml(el) {
     const codeEl = el.querySelector('pre code, code') || el.querySelector('pre');
@@ -985,23 +1154,578 @@
     return raw.replace(/\s+(Download|Open|Copy)$/i, '').trim().slice(0, 120);
   }
 
-  async function serializeImageElement(imgEl, ctx) {
+  function getComputedTypographyFlags(el) {
+    try {
+      if (typeof getComputedStyle !== 'function') return { isBold: false, isItalic: false, display: '' };
+      const st = getComputedStyle(el);
+      if (!st) return { isBold: false, isItalic: false, display: '' };
+      const fw = st.fontWeight || '';
+      const numFw = parseInt(fw, 10);
+      const isBold = fw === 'bold' || fw === 'bolder' || (Number.isFinite(numFw) && numFw >= 600);
+      const isItalic = st.fontStyle === 'italic' || st.fontStyle === 'oblique';
+      return { isBold, isItalic, display: st.display || '' };
+    } catch {
+      return { isBold: false, isItalic: false, display: '' };
+    }
+  }
+
+  function isSourceChipElement(el) {
+    if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
+    const tag = el.tagName.toLowerCase();
+    const cls = typeof el.className === 'string' ? el.className : '';
+    const testId = el.getAttribute('data-test-id') || '';
+    const aria = el.getAttribute('aria-label') || '';
+
+    if (tag === 'source-footnote' || tag === 'sources-carousel-inline' || tag === 'citation-chip' || tag === 'source-chip') {
+      return true;
+    }
+    if (/\b(source-footnote|sources-carousel-inline|source-chip|citation-chip|inline-source|footnote-chip|citation-pill)\b/i.test(`${tag} ${cls} ${testId}`)) {
+      return true;
+    }
+    if ((tag === 'button' || el.getAttribute('role') === 'button') && !queryAllDeep(el, 'img').some(isContentImage)) {
+      if (/\b(source|sources|citation|citations|footnote|view source|open source)\b/i.test(`${cls} ${testId} ${aria}`)) {
+        return true;
+      }
+      if (el.closest && el.closest('source-footnote, sources-carousel-inline, sup, [class*="source-footnote" i], [class*="citation" i]')) {
+        return true;
+      }
+      const txt = extractCleanUiText(el);
+      if (/^[^\n]{1,48}\s\+\s*\d+$/.test(txt) || /^\[\d{1,3}\]$/.test(txt)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function renderSourceChipHtml(el) {
+    const label = extractCleanUiText(el);
+    if (!label || isKnownActionChromeLabel(label)) return '';
+    const linkEl = (el.tagName.toLowerCase() === 'a' ? el : queryAllDeep(el, 'a[href]')[0]) || null;
+    const rawHref = linkEl ? (linkEl.getAttribute('href') || '') : '';
+    const safeHref = /^https?:\/\//i.test(rawHref) ? rawHref : '';
+    if (safeHref) {
+      return `<a class="source-chip" href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`;
+    }
+    return `<span class="source-chip">${escapeHtml(label)}</span>`;
+  }
+
+  function resolveInlineExpansionDefinition(el, term, ctx) {
+    if (ctx && ctx.expansionDefs) {
+      if (ctx.expansionDefs.has(el)) return ctx.expansionDefs.get(el) || '';
+      const innerBtn = queryAllDeep(el, 'button, [role="button"]')[0];
+      if (innerBtn && ctx.expansionDefs.has(innerBtn)) return ctx.expansionDefs.get(innerBtn) || '';
+    }
+
+    const candidates = [el];
+    if (el.parentElement && /\b(expansion|definition|glossary|inline-term)\b/i.test(`${el.parentElement.tagName} ${el.parentElement.className || ''}`)) {
+      candidates.push(el.parentElement);
+    }
+    const innerBtn = el.tagName.toLowerCase() !== 'button' ? queryAllDeep(el, 'button, [role="button"]')[0] : null;
+    if (innerBtn) candidates.push(innerBtn);
+
+    for (const c of candidates) {
+      for (const attr of ['data-definition', 'definition', 'data-tooltip', 'mattooltip', 'aria-description']) {
+        const val = cleanText(c.getAttribute(attr) || '');
+        if (val && val.toLowerCase() !== term.toLowerCase()) return val;
+      }
+      const aria = cleanText(c.getAttribute('aria-label') || '');
+      if (
+        aria &&
+        aria.toLowerCase() !== term.toLowerCase() &&
+        aria.length >= term.length + 6 &&
+        !/^(?:show|open|view|expand|toggle|learn more|definition of|define)\b/i.test(aria)
+      ) {
+        return aria.startsWith(term) ? (aria.slice(term.length).replace(/^[\s:—–-]+/, '').trim() || aria) : aria;
+      }
+    }
+
+    const defChild = queryAllDeep(
+      el,
+      '[class*="definition" i], [class*="expansion-body" i], [class*="expansion-content" i], [class*="popover" i], [role="tooltip"]'
+    )[0];
+    if (defChild) {
+      const defTxt = extractCleanUiText(defChild, { allowRootAriaHidden: true });
+      if (defTxt && defTxt.toLowerCase() !== term.toLowerCase()) return defTxt;
+    }
+
+    return '';
+  }
+
+  function isInlineExpansionWrapper(el, ctx) {
+    if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'button' || SIMPLE_PROSE_CONTAINERS.has(tag)) return false;
+    const cls = typeof el.className === 'string' ? el.className : '';
+    const testId = el.getAttribute('data-test-id') || '';
+    if (!/\b(expansion|inline-definition|term-definition|definition-chip|glossary-term)\b/i.test(`${tag} ${cls} ${testId}`)) {
+      return false;
+    }
+    if (/\b(thinking|thought|accordion|panel-header)\b/i.test(`${tag} ${cls} ${testId}`)) return false;
+    if (!ctx.inlineContext && BLOCK_HTML_RE.test(el.innerHTML || '') && queryAllDeep(el, 'p, ul, ol, table, pre').length > 0) {
+      return false;
+    }
+    const term = extractCleanUiText(el, { stripQuestionMarkBadge: true });
+    return Boolean(term && term.length <= 80);
+  }
+
+  function renderInlineExpansionHtml(el, ctx) {
+    const triggerBtn = el.tagName.toLowerCase() === 'button' ? el : (queryAllDeep(el, 'button, [role="button"]')[0] || el);
+    let term = extractCleanUiText(triggerBtn, { stripQuestionMarkBadge: true });
+    if (!term || isKnownActionChromeLabel(term)) return '';
+
+    const defText = resolveInlineExpansionDefinition(el, term, ctx);
+    if (defText && term.endsWith(defText) && term.length > defText.length) {
+      term = term.slice(0, term.length - defText.length).trim();
+    }
+    term = term.replace(/\s*\?$/, '').trim() || term;
+
+    if (defText) {
+      return (
+        `<span class="expansion-term" tabindex="0" data-has-def>` +
+        `${escapeHtml(term)}<sup class="expansion-mark" aria-hidden="true">?</sup>` +
+        `<span class="expansion-def" hidden>${escapeHtml(defText)}</span>` +
+        `</span>`
+      );
+    }
+    return `<span class="expansion-term">${escapeHtml(term)}<sup class="expansion-mark" aria-hidden="true">?</sup></span>`;
+  }
+
+  function serializeCaptionInlineHtml(captionNode) {
+    if (!captionNode) return { html: '', text: '' };
+    const text = extractCleanUiText(captionNode, { allowRootAriaHidden: true });
+    if (!text) return { html: '', text: '' };
+
+    function walkInline(n) {
+      if (!n) return '';
+      if (n.nodeType === Node.TEXT_NODE) return escapeHtml(n.nodeValue || '');
+      if (n.nodeType !== Node.ELEMENT_NODE) return '';
+      const t = n.tagName.toLowerCase();
+      if (t === 'script' || t === 'style' || t === 'svg' || t === 'mat-icon' || t === 'gem-icon' || t === 'img') return '';
+      const c = typeof n.className === 'string' ? n.className : '';
+      if (/\b(cdk-visually-hidden|visually-hidden|sr-only|material-icons|material-symbols|google-symbols)\b/i.test(c)) return '';
+      let inner = '';
+      const host = (n.shadowRoot && n.shadowRoot.childNodes.length > 0) ? n.shadowRoot : n;
+      for (const ch of host.childNodes) inner += walkInline(ch);
+      if (t === 'a') {
+        const href = n.getAttribute('href') || '';
+        if (/^https?:\/\//i.test(href) && inner.trim()) {
+          return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${inner.trim()}</a>`;
+        }
+      }
+      if (t === 'br') return ' ';
+      return inner;
+    }
+
+    const html = walkInline(captionNode).replace(/\s+/g, ' ').trim();
+    return { html: html || escapeHtml(text), text };
+  }
+
+  function extractImageCaptionDetails(containerEl) {
+    if (!containerEl) return { html: '', text: '' };
+    const explicitCap = queryAllDeep(
+      containerEl,
+      'figcaption, [class*="caption" i], [class*="attribution" i], [class*="credit" i], [data-test-id*="caption" i]'
+    ).filter(el => !queryAllDeep(el, 'img').some(isContentImage));
+
+    if (explicitCap.length > 0) {
+      const topCaps = filterOutNested(explicitCap);
+      const htmlParts = [];
+      const textParts = [];
+      const seen = new Set();
+      for (const capEl of topCaps) {
+        const res = serializeCaptionInlineHtml(capEl);
+        if (res.text && !seen.has(res.text) && !isKnownActionChromeLabel(res.text)) {
+          seen.add(res.text);
+          htmlParts.push(res.html);
+          textParts.push(res.text);
+        }
+      }
+      if (textParts.length > 0) {
+        return { html: htmlParts.join(' '), text: textParts.join(' ') };
+      }
+    }
+
+    const fallback = serializeCaptionInlineHtml(containerEl);
+    if (fallback.text && fallback.text.length <= 260 && !isKnownActionChromeLabel(fallback.text)) {
+      return fallback;
+    }
+    return { html: '', text: '' };
+  }
+
+  async function serializeImageElement(imgEl, ctx, captionOverride = null) {
     if (!isContentImage(imgEl)) return '';
     const info = await imageElementToDataUrl(imgEl, ctx.imgCache);
     if (!info.dataUrl) return '';
     if (ctx.seenInlineImgs.has(info.originalSrc)) return '';
     ctx.seenInlineImgs.add(info.originalSrc);
     ctx.embeddedImageCount++;
-    const alt = imgEl.getAttribute('alt') || 'Image';
-    const dims = imgEl.naturalWidth && imgEl.naturalHeight ? ` · ${imgEl.naturalWidth}×${imgEl.naturalHeight}` : '';
+
+    const capText = captionOverride?.text ? captionOverride.text.trim() : '';
+    const capHtml = captionOverride?.html ? captionOverride.html.trim() : '';
+    let alt = (imgEl.getAttribute('alt') || '').trim();
+
+    if (capText || /\bsource\s*:/i.test(capText)) {
+      alt = alt.replace(/,\s*AI generated\.?$/i, '').trim();
+    }
+    if (!alt) alt = capText ? capText.replace(/\s*Source\s*:.*$/i, '').trim() || 'Image' : 'Image';
+
     const note = info.embedded ? '' : ' (external link: image could not be embedded)';
-    const caption = (alt && alt !== 'Image' ? alt : 'Image') + dims + note;
+    let figcaptionInner;
+    if (capHtml) {
+      figcaptionInner = capHtml + escapeHtml(note);
+    } else {
+      const dims = imgEl.naturalWidth && imgEl.naturalHeight ? ` · ${imgEl.naturalWidth}×${imgEl.naturalHeight}` : '';
+      const fallbackCaption = (alt && alt !== 'Image' ? alt : 'Image') + dims + note;
+      figcaptionInner = escapeHtml(fallbackCaption);
+    }
+
     return (
       `<figure class="inline-figure">` +
       `<img src="${escapeHtml(info.dataUrl)}" alt="${escapeHtml(alt)}" loading="lazy" tabindex="0" role="button" aria-label="View full-size image: ${escapeHtml(alt)}" data-lightbox-img data-tip="Open full-size preview">` +
-      `<figcaption>${escapeHtml(caption)}</figcaption>` +
+      `<figcaption>${figcaptionInner}</figcaption>` +
       `</figure>`
     );
+  }
+
+  async function trySerializeImageFigure(node, ctx) {
+    const tag = node.tagName.toLowerCase();
+    const cls = typeof node.className === 'string' ? node.className : '';
+    if (
+      tag === 'message-content' ||
+      SIMPLE_PROSE_CONTAINERS.has(tag) ||
+      /\b(markdown|model-response-text|response-container)\b/i.test(cls)
+    ) {
+      return null;
+    }
+
+    const isExplicitImgContainer =
+      tag === 'figure' ||
+      tag === 'single-image' ||
+      tag === 'inline-image' ||
+      tag === 'generated-image' ||
+      tag === 'image-viewer' ||
+      /\b(image-container|inline-image|single-image|generated-image|figure-container|media-container)\b/i.test(`${tag} ${cls}`);
+
+    if (!isExplicitImgContainer && queryAllDeep(node, 'p, h1, h2, h3, h4, h5, h6, ul, ol, table, pre, code-block, blockquote').length > 0) {
+      return null;
+    }
+
+    const imgs = queryAllDeep(node, 'img').filter(isContentImage);
+    if (imgs.length !== 1) return null;
+
+    const cap = extractImageCaptionDetails(node);
+    if (!isExplicitImgContainer && (!cap.text || cap.text.length > 260)) {
+      return null;
+    }
+
+    return serializeImageElement(imgs[0], ctx, cap.text ? cap : null);
+  }
+
+  // =========================================================================
+  // 5. Safe Semantic HTML Serializer (from live Gemini DOM)
+  // =========================================================================
+
+  function unwrapSingleElementChain(root, maxDepth = 3) {
+    let cur = root;
+    for (let d = 0; d < maxDepth; d++) {
+      const meaningful = Array.from(cur.children || []).filter(ch => {
+        const t = ch.tagName.toLowerCase();
+        return t !== 'script' && t !== 'style' && t !== 'template' && t !== 'mat-ripple';
+      });
+      const directText = Array.from(cur.childNodes || [])
+        .filter(n => n.nodeType === Node.TEXT_NODE)
+        .map(n => (n.nodeValue || '').trim())
+        .join('');
+      if (meaningful.length === 1 && !directText) {
+        const onlyTag = meaningful[0].tagName.toLowerCase();
+        if (onlyTag !== 'p' && onlyTag !== 'table' && onlyTag !== 'pre' && onlyTag !== 'code-block') {
+          cur = meaningful[0];
+          continue;
+        }
+      }
+      break;
+    }
+    return cur;
+  }
+
+  function isBodyBlockCandidate(el) {
+    const t = el.tagName.toLowerCase();
+    const c = typeof el.className === 'string' ? el.className : '';
+    if (['p', 'ul', 'ol', 'table', 'pre', 'code-block', 'blockquote', 'figure', 'img'].includes(t)) return true;
+    if (/\b(markdown|timeline-body|event-body|step-body|item-body|description)\b/i.test(`${t} ${c}`)) return true;
+    return queryAllDeep(el, 'p, ul, ol, table, pre, code-block, blockquote, img').length > 0;
+  }
+
+  function parseStructuredTrackItem(itemEl) {
+    const children = Array.from(itemEl.children || []).filter(ch => {
+      const t = ch.tagName.toLowerCase();
+      return t !== 'script' && t !== 'style' && t !== 'template';
+    });
+    if (!children.length) return null;
+
+    let hasRailMarker = false;
+    let markerNum = '';
+    let contentKids = children;
+
+    const firstTxt = extractCleanUiText(children[0]);
+    const firstHasImg = queryAllDeep(children[0], 'img').some(isContentImage);
+    if (children.length >= 2 && !firstHasImg && (!firstTxt || /^\d{1,2}$/.test(firstTxt) || /^[•○●◦▪▸]$/.test(firstTxt))) {
+      hasRailMarker = true;
+      if (/^\d{1,2}$/.test(firstTxt)) markerNum = firstTxt;
+      contentKids = children.slice(1);
+    }
+
+    if (contentKids.length === 1 && !['p', 'ul', 'ol', 'table', 'pre', 'code-block'].includes(contentKids[0].tagName.toLowerCase())) {
+      const unwrapped = unwrapSingleElementChain(contentKids[0], 2);
+      const innerKids = Array.from(unwrapped.children || []).filter(ch => !['script', 'style', 'template'].includes(ch.tagName.toLowerCase()));
+      if (innerKids.length >= 2) contentKids = innerKids;
+    }
+
+    let bodyStartIdx = contentKids.findIndex(isBodyBlockCandidate);
+    if (bodyStartIdx === 0 && contentKids.length >= 2) {
+      return null;
+    }
+    if (bodyStartIdx < 0) {
+      if (contentKids.length >= 3) bodyStartIdx = 2;
+      else if (contentKids.length === 2) bodyStartIdx = 1;
+      else return null;
+    }
+
+    let headerKids = contentKids.slice(0, bodyStartIdx);
+    const bodyNodes = contentKids.slice(bodyStartIdx);
+
+    if (headerKids.length === 1 && headerKids[0].children && headerKids[0].children.length >= 2) {
+      const subHeaders = Array.from(headerKids[0].children).filter(ch => !isBodyBlockCandidate(ch));
+      if (subHeaders.length >= 2) headerKids = subHeaders;
+    }
+
+    if (!headerKids.length) return null;
+    const titleEl = headerKids[0];
+    const subEl = headerKids.length >= 2 ? headerKids[1] : null;
+
+    const title = extractCleanUiText(titleEl);
+    const subtitle = subEl ? extractCleanUiText(subEl) : '';
+    if (!title || title.length > 180) return null;
+    if (subtitle.length > 120) return null;
+
+    const subCls = subEl ? `${subEl.tagName.toLowerCase()} ${typeof subEl.className === 'string' ? subEl.className : ''}` : '';
+    const subTypo = subEl ? getComputedTypographyFlags(subEl) : { isItalic: false };
+    const hasTimeSignal = Boolean(
+      subEl && (
+        subEl.tagName.toLowerCase() === 'time' ||
+        /\b(time|date|period|year|era|timestamp|subtitle)\b/i.test(subCls) ||
+        subTypo.isItalic ||
+        DATE_HINT_RE.test(subtitle)
+      )
+    );
+
+    const extraHeaderNodes = headerKids.slice(2);
+    return {
+      hasRailMarker,
+      markerNum,
+      title,
+      subtitle,
+      hasTimeSignal,
+      bodyNodes: [...extraHeaderNodes, ...bodyNodes],
+    };
+  }
+
+  async function trySerializeTimelineOrSequence(node, ctx) {
+    const tag = node.tagName.toLowerCase();
+    const cls = typeof node.className === 'string' ? node.className : '';
+    if (tag === 'message-content' || SIMPLE_PROSE_CONTAINERS.has(tag) || /\b(markdown|model-response-text)\b/i.test(cls)) {
+      return null;
+    }
+
+    const listEl = unwrapSingleElementChain(node, 3);
+    const listTag = listEl.tagName.toLowerCase();
+    const listCls = typeof listEl.className === 'string' ? listEl.className : '';
+    const combinedMeta = `${tag} ${cls} ${listTag} ${listCls}`;
+
+    const isExplicitTimeline = /\btimeline\b/i.test(combinedMeta) || tag.includes('timeline') || listTag.includes('timeline');
+    const isExplicitSequence = /\b(sequence|stepper|step-list)\b/i.test(combinedMeta) || tag.includes('sequence') || listTag.includes('sequence');
+
+    if (SIMPLE_PROSE_CONTAINERS.has(listTag)) return null;
+
+    const rawKids = Array.from(listEl.children || []).filter(ch => {
+      const t = ch.tagName.toLowerCase();
+      if (t === 'script' || t === 'style' || t === 'template') return false;
+      const txt = extractCleanUiText(ch);
+      const hasImg = queryAllDeep(ch, 'img').some(isContentImage);
+      return Boolean(txt || hasImg);
+    });
+
+    const minItems = (isExplicitTimeline || isExplicitSequence) ? 1 : 2;
+    if (rawKids.length < minItems) return null;
+
+    const parsed = [];
+    for (const kid of rawKids) {
+      const item = parseStructuredTrackItem(kid);
+      if (!item) return null;
+      parsed.push(item);
+    }
+
+    const numberedCount = parsed.filter((p, idx) => p.markerNum === String(idx + 1)).length;
+    const isSequence = isExplicitSequence || (!isExplicitTimeline && parsed.length >= 2 && numberedCount === parsed.length);
+
+    const withSubCount = parsed.filter(p => Boolean(p.subtitle)).length;
+    const timeSignalCount = parsed.filter(p => p.hasTimeSignal).length;
+    const railCount = parsed.filter(p => p.hasRailMarker).length;
+
+    const isTimeline = !isSequence && (
+      isExplicitTimeline ||
+      (
+        parsed.length >= 2 &&
+        withSubCount === parsed.length &&
+        timeSignalCount >= Math.ceil(parsed.length * 0.5) &&
+        (railCount === parsed.length || timeSignalCount === parsed.length)
+      )
+    );
+
+    if (!isTimeline && !isSequence) return null;
+
+    if (isSequence) {
+      const itemsHtml = [];
+      for (let i = 0; i < parsed.length; i++) {
+        const it = parsed[i];
+        let bodyHtml = '';
+        for (const bn of it.bodyNodes) bodyHtml += await serializeNodeToHtml(bn, ctx);
+        bodyHtml = bodyHtml.trim();
+        const wrappedBody = bodyHtml && !BLOCK_HTML_RE.test(bodyHtml) ? `<p>${bodyHtml}</p>` : bodyHtml;
+        itemsHtml.push(
+          `<li class="lmdx-sequence-item">\n` +
+          `<div class="lmdx-sequence-rail" aria-hidden="true"><span class="lmdx-sequence-num">${escapeHtml(it.markerNum || String(i + 1))}</span></div>\n` +
+          `<div class="lmdx-sequence-content">\n` +
+          `<div class="lmdx-sequence-title">${escapeHtml(it.title)}</div>\n` +
+          (it.subtitle ? `<div class="lmdx-sequence-sub">${escapeHtml(it.subtitle)}</div>\n` : '') +
+          (wrappedBody ? `<div class="lmdx-sequence-body">${wrappedBody}</div>\n` : '') +
+          `</div>\n` +
+          `</li>`
+        );
+      }
+      return `<ol class="lmdx-sequence">\n${itemsHtml.join('\n')}\n</ol>\n`;
+    }
+
+    const eventsHtml = [];
+    for (const it of parsed) {
+      let bodyHtml = '';
+      for (const bn of it.bodyNodes) bodyHtml += await serializeNodeToHtml(bn, ctx);
+      bodyHtml = bodyHtml.trim();
+      const wrappedBody = bodyHtml && !BLOCK_HTML_RE.test(bodyHtml) ? `<p>${bodyHtml}</p>` : bodyHtml;
+      eventsHtml.push(
+        `<div class="lmdx-timeline-item" role="listitem">\n` +
+        `<div class="lmdx-timeline-rail" aria-hidden="true"><span class="lmdx-timeline-dot"></span></div>\n` +
+        `<div class="lmdx-timeline-content">\n` +
+        `<div class="lmdx-timeline-title">${escapeHtml(it.title)}</div>\n` +
+        (it.subtitle ? `<div class="lmdx-timeline-time">${escapeHtml(it.subtitle)}</div>\n` : '') +
+        (wrappedBody ? `<div class="lmdx-timeline-body">${wrappedBody}</div>\n` : '') +
+        `</div>\n` +
+        `</div>`
+      );
+    }
+    return `<div class="lmdx-timeline" role="list">\n${eventsHtml.join('\n')}\n</div>\n`;
+  }
+
+  function isElicitationCardButton(btn) {
+    if (!btn || btn.nodeType !== Node.ELEMENT_NODE) return false;
+    const tag = btn.tagName.toLowerCase();
+    if (tag !== 'button' && btn.getAttribute('role') !== 'button') return false;
+    if (
+      btn.closest &&
+      btn.closest(
+        'code-block, pre, .code-block-decoration, response-actions, message-actions, tts-control, thumb-up-button, thumb-down-button, copy-button, share-button, source-footnote, sources-carousel-inline, model-thoughts, spark-thinking-steps'
+      )
+    ) {
+      return false;
+    }
+    if (isSourceChipElement(btn)) return false;
+    if (queryAllDeep(btn, 'img').some(isContentImage)) return false;
+
+    const label = extractCleanUiText(btn);
+    if (!label || label.length < 3 || label.length > 200) return false;
+    if (isKnownActionChromeLabel(label)) return false;
+    return true;
+  }
+
+  function renderElicitationsBlockHtml(headingText, cardLabels) {
+    const cardsHtml = cardLabels
+      .map(
+        lbl =>
+          `<button type="button" class="lmdx-elicitation-card" data-copy-prompt data-tip="Copy follow-up prompt to clipboard">\n` +
+          `<span class="lmdx-elicitation-text">${escapeHtml(lbl)}</span>\n` +
+          `<span class="lmdx-elicitation-arrow" aria-hidden="true">↳</span>\n` +
+          `</button>`
+      )
+      .join('\n');
+
+    return (
+      `<div class="lmdx-elicitations">\n` +
+      (headingText ? `<div class="lmdx-elicitations-heading">${escapeHtml(headingText)}</div>\n` : '') +
+      `<div class="lmdx-elicitations-grid">\n${cardsHtml}\n</div>\n` +
+      `</div>\n`
+    );
+  }
+
+  function trySerializeElicitations(node) {
+    const tag = node.tagName.toLowerCase();
+    const cls = typeof node.className === 'string' ? node.className : '';
+    const testId = node.getAttribute('data-test-id') || '';
+    if (
+      tag === 'message-content' ||
+      SIMPLE_PROSE_CONTAINERS.has(tag) ||
+      /\b(markdown|model-response-text|response-container)\b/i.test(cls)
+    ) {
+      return null;
+    }
+
+    const meta = `${tag} ${cls} ${testId}`;
+    const isExplicitElicitation = /\b(elicitation|elicitations|follow-up|followup|suggested-prompt|suggested-question|related-question)\b/i.test(meta);
+
+    if (!isExplicitElicitation) {
+      if (queryAllDeep(node, 'p, ul, ol, table, pre, code-block, blockquote, figure, img, h1, h2, h3').length > 0) {
+        return null;
+      }
+    } else if (queryAllDeep(node, 'table, pre, code-block, ul, ol').length > 0) {
+      return null;
+    }
+
+    const rawBtns = filterOutNested(queryAllDeep(node, 'button, [role="button"]')).filter(isElicitationCardButton);
+    if (!rawBtns.length || rawBtns.length > 6) return null;
+
+    const btnLabels = [];
+    const seenLabels = new Set();
+    for (const b of rawBtns) {
+      const lbl = extractCleanUiText(b);
+      if (lbl && !seenLabels.has(lbl)) {
+        seenLabels.add(lbl);
+        btnLabels.push(lbl);
+      }
+    }
+    if (!btnLabels.length) return null;
+
+    const clone = node.cloneNode(true);
+    for (const b of clone.querySelectorAll('button, [role="button"]')) b.remove();
+    const nonBtnText = extractCleanUiText(clone);
+
+    if (btnLabels.length === 1) {
+      const isAffirmativeCta = /^(?:yes(?:,\s*please)?|sure|let's do it|show me|continue)$/i.test(btnLabels[0]);
+      if (isAffirmativeCta && nonBtnText && nonBtnText.length >= 8 && nonBtnText.length <= 220) {
+        return renderElicitationsBlockHtml('', [nonBtnText]);
+      }
+      if (!isExplicitElicitation) return null;
+      if (nonBtnText.length > 200) return null;
+      return renderElicitationsBlockHtml(nonBtnText, btnLabels);
+    }
+
+    if (nonBtnText.length > 220) return null;
+    return renderElicitationsBlockHtml(nonBtnText, btnLabels);
+  }
+
+  function isBlockLikeElement(node, tag) {
+    if (['div', 'section', 'article', 'header', 'footer', 'aside', 'nav', 'main'].includes(tag)) return true;
+    if (tag.includes('-')) return true;
+    const { display } = getComputedTypographyFlags(node);
+    return /^(?:block|flex|grid|list-item|table|table-row|flow-root)$/i.test(display);
   }
 
   async function serializeNodeToHtml(node, ctx) {
@@ -1012,12 +1736,36 @@
     const tag = node.tagName.toLowerCase();
     const cls = typeof node.className === 'string' ? node.className : '';
 
+    if (tag === 'slot' && typeof node.assignedNodes === 'function') {
+      const assigned = node.assignedNodes({ flatten: true });
+      if (assigned && assigned.length > 0) {
+        let slotOut = '';
+        for (const an of assigned) slotOut += await serializeNodeToHtml(an, ctx);
+        return slotOut;
+      }
+    }
+
+    if (tag === 'input') {
+      if ((node.getAttribute('type') || '').toLowerCase() === 'checkbox') {
+        const checked = Boolean(node.checked || node.getAttribute('aria-checked') === 'true' || node.hasAttribute('checked'));
+        return `<span class="prose-checkbox${checked ? ' is-checked' : ''}" role="img" aria-label="${checked ? 'Checked' : 'Unchecked'}">${checked ? '☑' : '☐'}</span> `;
+      }
+      return '';
+    }
+
     if (tag === 'button') {
       const imgs = queryAllDeep(node, 'img').filter(isContentImage);
       if (imgs.length > 0) {
+        const cap = extractImageCaptionDetails(node);
         let out = '';
-        for (const img of imgs) out += await serializeImageElement(img, ctx);
+        for (const img of imgs) out += await serializeImageElement(img, ctx, cap.text ? cap : null);
         return out;
+      }
+      if (isSourceChipElement(node)) {
+        return renderSourceChipHtml(node);
+      }
+      if (ctx.inlineContext && !isKnownActionChromeLabel(extractCleanUiText(node))) {
+        return renderInlineExpansionHtml(node, ctx);
       }
       return '';
     }
@@ -1048,6 +1796,19 @@
       if (node.classList.contains('katex')) return extractMathHtml(node);
     }
 
+    if (isSourceChipElement(node)) {
+      return renderSourceChipHtml(node);
+    }
+
+    if (isInlineExpansionWrapper(node, ctx)) {
+      return renderInlineExpansionHtml(node, ctx);
+    }
+
+    if (!ctx.inlineContext) {
+      const imgFigureHtml = await trySerializeImageFigure(node, ctx);
+      if (imgFigureHtml !== null) return imgFigureHtml;
+    }
+
     if (tag === 'img') return serializeImageElement(node, ctx);
 
     if (tag === 'table') {
@@ -1055,20 +1816,50 @@
       return `<div class="table-wrap"><table>${inner}</table></div>`;
     }
 
+    if (!ctx.inlineContext) {
+      const trackHtml = await trySerializeTimelineOrSequence(node, ctx);
+      if (trackHtml !== null) return trackHtml;
+
+      const elicitHtml = trySerializeElicitations(node);
+      if (elicitHtml !== null) return elicitHtml;
+    }
+
     if (tag === 'br') return '<br>';
     if (tag === 'hr') return '<hr>';
 
-    const inner = await serializeChildrenToHtml(node, ctx);
+    if (tag === 'details') {
+      const inner = await serializeChildrenToHtml(node, ctx);
+      return inner.trim() ? `<details class="prose-details" open>${inner}</details>` : '';
+    }
+    if (tag === 'summary') {
+      const inner = await serializeChildrenToHtml(node, { ...ctx, inlineContext: true });
+      return `<summary>${inner}</summary>`;
+    }
+
+    let checkboxPrefix = '';
+    if (node.getAttribute('role') === 'checkbox') {
+      const checked = node.getAttribute('aria-checked') === 'true';
+      checkboxPrefix = `<span class="prose-checkbox${checked ? ' is-checked' : ''}" role="img" aria-label="${checked ? 'Checked' : 'Unchecked'}">${checked ? '☑' : '☐'}</span> `;
+    }
+
+    const setsInline = INLINE_CONTEXT_TAGS.has(tag);
+    const childCtx = (setsInline && !ctx.inlineContext) ? { ...ctx, inlineContext: true } : ctx;
+    let inner = checkboxPrefix + (await serializeChildrenToHtml(node, childCtx));
+
+    inner = inner.replace(/[ \t]{2,}(<(?:span|a)\s+class="source-chip")/g, ' $1');
 
     const simpleTags = new Set([
       'p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
       'ul', 'ol', 'li', 'blockquote',
-      'strong', 'b', 'em', 'i', 'del', 's', 'u', 'sub', 'sup', 'mark', 'code',
-      'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'dl', 'dt', 'dd',
+      'strong', 'b', 'em', 'i', 'del', 's', 'u', 'sub', 'sup', 'mark', 'code', 'time',
+      'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'dl', 'dt', 'dd', 'figcaption',
     ]);
 
     if (simpleTags.has(tag)) {
-      if (tag === 'p' && !inner.trim()) return '';
+      if (tag === 'p') {
+        inner = inner.replace(/[ \t]+$/, '');
+        if (!inner.trim()) return '';
+      }
       return `<${tag}>${inner}</${tag}>`;
     }
 
@@ -1080,12 +1871,31 @@
       return `<a href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
     }
 
+    if (!ctx.inlineContext && isBlockLikeElement(node, tag)) {
+      const trimmed = inner.trim();
+      if (trimmed && !BLOCK_HTML_RE.test(trimmed)) {
+        const { isBold, isItalic } = getComputedTypographyFlags(node);
+        const modCls = (isBold ? ' prose-line-strong' : '') + (isItalic ? ' prose-line-italic' : '');
+        return `<div class="prose-line${modCls}">${trimmed}</div>\n`;
+      }
+    }
+
     return inner;
   }
 
   async function serializeChildrenToHtml(el, ctx) {
     let out = '';
-    for (const child of el.childNodes) out += await serializeNodeToHtml(child, ctx);
+    if (el.shadowRoot && el.id !== UI_ID && el.shadowRoot.childNodes.length > 0) {
+      for (const child of el.shadowRoot.childNodes) out += await serializeNodeToHtml(child, ctx);
+    }
+    if (!out) {
+      for (const child of el.childNodes) out += await serializeNodeToHtml(child, ctx);
+    }
+
+    out = out.replace(
+      /<div class="prose-line[^"]*">([^<]{4,180})<\/div>\s*<div class="lmdx-elicitations">\s*<div class="lmdx-elicitations-grid">/g,
+      '<div class="lmdx-elicitations">\n<div class="lmdx-elicitations-heading">$1</div>\n<div class="lmdx-elicitations-grid">'
+    );
     return out;
   }
 
@@ -1171,6 +1981,8 @@
 
     const ctx = {
       allowThoughts: false,
+      inlineContext: false,
+      expansionDefs: null,
       imgCache,
       seenInlineImgs: new Set(seenImgSrcs),
       embeddedImageCount: 0,
@@ -1206,7 +2018,7 @@
     };
   }
 
-  async function extractSparkThinking(container, imgCache, counters) {
+  async function extractSparkThinking(container, imgCache, counters, expansionDefs = null) {
     const sparkBlocks = filterOutNested(queryAllDeep(container, 'spark-thinking-steps, .spark-thinking-container'));
     if (!sparkBlocks.length) return null;
 
@@ -1225,7 +2037,7 @@
         for (const row of rows) {
           const isToolStep = Boolean(row.querySelector('gem-icon, .step-icon, mat-icon'));
           const textNode = row.querySelector('.step-text') || row;
-          const tCtx = { allowThoughts: true, imgCache, seenInlineImgs: new Set(), embeddedImageCount: 0 };
+          const tCtx = { allowThoughts: true, inlineContext: false, expansionDefs, imgCache, seenInlineImgs: new Set(), embeddedImageCount: 0 };
           const rowHtml = (await serializeNodeToHtml(textNode, tCtx)).trim();
           const rowTxt = cleanText(textNode.innerText || textNode.textContent || '');
           counters.images += tCtx.embeddedImageCount;
@@ -1242,7 +2054,7 @@
       } else {
         const collapsible = queryAllDeep(block, '.thinking-collapsible, .steps-list')[0];
         if (collapsible) {
-          const tCtx = { allowThoughts: true, imgCache, seenInlineImgs: new Set(), embeddedImageCount: 0 };
+          const tCtx = { allowThoughts: true, inlineContext: false, expansionDefs, imgCache, seenInlineImgs: new Set(), embeddedImageCount: 0 };
           const h = (await serializeNodeToHtml(collapsible, tCtx)).trim();
           const txt = cleanText(collapsible.innerText || collapsible.textContent || '');
           counters.images += tCtx.embeddedImageCount;
@@ -1264,7 +2076,7 @@
     };
   }
 
-  async function extractStandardThinking(container, imgCache, counters) {
+  async function extractStandardThinking(container, imgCache, counters, expansionDefs = null) {
     const thoughtBlocks = filterOutNested(queryAllDeep(container, 'model-thoughts, .thoughts-container'));
     if (!thoughtBlocks.length) return null;
 
@@ -1274,7 +2086,7 @@
     for (const tb of thoughtBlocks) {
       const contentNodes = getStandardThoughtContentNodes(tb);
       for (const target of contentNodes) {
-        const tCtx = { allowThoughts: true, imgCache, seenInlineImgs: new Set(), embeddedImageCount: 0 };
+        const tCtx = { allowThoughts: true, inlineContext: false, expansionDefs, imgCache, seenInlineImgs: new Set(), embeddedImageCount: 0 };
         const tHtml = (await serializeNodeToHtml(target, tCtx)).trim();
         const tTxt = cleanText(target.innerText || target.textContent || '');
         counters.images += tCtx.embeddedImageCount;
@@ -1295,9 +2107,9 @@
     };
   }
 
-  async function extractModelTurn(container, imgCache, counters) {
-    const sparkThoughts = await extractSparkThinking(container, imgCache, counters);
-    const stdThoughts = await extractStandardThinking(container, imgCache, counters);
+  async function extractModelTurn(container, imgCache, counters, expansionDefs = null) {
+    const sparkThoughts = await extractSparkThinking(container, imgCache, counters, expansionDefs);
+    const stdThoughts = await extractStandardThinking(container, imgCache, counters, expansionDefs);
 
     let thoughtsTitle = '';
     let thoughtsHtml = '';
@@ -1332,7 +2144,7 @@
     const targets = contentBlocks.length ? filterOutNested(contentBlocks) : [container];
 
     const seenInlineImgs = new Set();
-    const rCtx = { allowThoughts: false, imgCache, seenInlineImgs, embeddedImageCount: 0 };
+    const rCtx = { allowThoughts: false, inlineContext: false, expansionDefs, imgCache, seenInlineImgs, embeddedImageCount: 0 };
 
     const htmlParts = [];
     const textParts = [];
@@ -1375,7 +2187,7 @@
     };
   }
 
-  async function extractSessionData(setStatus) {
+  async function extractSessionData(setStatus, expansionDefs = null) {
     const imgCache = new Map();
     const counters = { images: 0, files: 0, thoughts: 0 };
     const turns = [];
@@ -1395,7 +2207,7 @@
           queryAllDeep(viewer, 'response-container')[0] ||
           queryAllDeep(viewer, 'message-content')[0];
         if (respEl) {
-          const m = await extractModelTurn(respEl, imgCache, counters);
+          const m = await extractModelTurn(respEl, imgCache, counters, expansionDefs);
           if (m.plainText || m.thoughtsText || m.images.length) turns.push(m);
         }
       }
@@ -1411,7 +2223,7 @@
           const u = await extractUserTurn(el, imgCache, counters);
           if (u.plainText || u.images.length || u.files.length) turns.push(u);
         } else {
-          const m = await extractModelTurn(el, imgCache, counters);
+          const m = await extractModelTurn(el, imgCache, counters, expansionDefs);
           if (m.plainText || m.thoughtsText || m.images.length) turns.push(m);
         }
       }
@@ -1716,17 +2528,32 @@
   .file-chip-name, .canvas-chip-title { font-weight: 600; overflow-wrap: anywhere; }
 
   .media-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; margin: 10px 0 14px; }
-  .media-card, .inline-figure {
+  .media-card {
     margin: 0; background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
   }
-  .inline-figure { margin: 16px 0; max-width: 100%; display: block; }
-  .media-card img, .inline-figure img {
+  .media-card img {
     display: block; width: 100%; max-height: 520px; object-fit: contain;
     background: rgba(0, 0, 0, 0.2); cursor: zoom-in;
   }
-  .media-card img:focus-visible, .inline-figure img:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-  .media-card figcaption, .inline-figure figcaption {
+  .media-card img:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .media-card figcaption {
     padding: 6px 10px; font-size: 11.5px; color: var(--text-muted); border-top: 1px solid var(--border);
+  }
+
+  .inline-figure {
+    margin: 18px auto; width: fit-content; max-width: min(100%, var(--measure));
+    display: block; text-align: center;
+  }
+  .inline-figure img {
+    display: block; width: auto; max-width: 100%; max-height: 460px; height: auto;
+    margin: 0 auto; border-radius: 14px; border: 1px solid var(--border);
+    background: var(--surface-2); cursor: zoom-in;
+  }
+  .inline-figure img:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .inline-figure figcaption {
+    padding: 8px 4px 0; font-size: 12.5px; font-style: italic; line-height: 1.45;
+    color: var(--text-muted); text-align: center; max-width: 54ch; margin: 0 auto;
+    overflow-wrap: break-word;
   }
 
   .prose > :first-child { margin-top: 0; }
@@ -1738,6 +2565,8 @@
   .prose h3 { font-size: 1.08em; }
   .prose ul, .prose ol { margin: 0 0 1.05em; padding-left: 1.45em; max-width: var(--measure); }
   .prose li { margin: 0.35em 0; }
+  .prose li > p { margin-bottom: 0.45em; }
+  .prose li > p:last-child { margin-bottom: 0; }
   .prose blockquote {
     margin: 1.05em 0; max-width: var(--measure); padding: 10px 16px;
     border-left: 3px solid var(--accent); background: var(--surface-2); border-radius: 0 8px 8px 0;
@@ -1748,6 +2577,117 @@
     padding: 1px 5px; border-radius: 5px; overflow-wrap: anywhere;
   }
   .prose hr { border: 0; border-top: 1px solid var(--border); margin: 1.3em 0; max-width: var(--measure); }
+
+  .source-chip {
+    display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; margin: 0 2px;
+    border-radius: 999px; font-size: 11.5px; font-weight: 550; line-height: 1.45;
+    background: var(--surface-2); border: 1px solid var(--border); color: var(--text-muted);
+    text-decoration: none; white-space: nowrap; vertical-align: baseline;
+  }
+  a.source-chip:hover { border-color: var(--accent); color: var(--accent); }
+
+  .expansion-term {
+    border-bottom: 1.5px dotted color-mix(in oklch, var(--accent) 75%, var(--text-muted));
+    text-underline-offset: 3px; color: var(--text);
+  }
+  .expansion-term[data-has-def] { cursor: help; border-radius: 3px; }
+  .expansion-term[data-has-def]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .expansion-mark {
+    font-size: 0.72em; font-weight: 700; color: var(--accent);
+    margin-left: 1.5px; vertical-align: super; line-height: 1;
+  }
+  .expansion-def { display: none !important; }
+
+  .lmdx-timeline {
+    margin: 14px 0 20px; max-width: var(--measure); display: flex; flex-direction: column;
+  }
+  .lmdx-timeline-item {
+    display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 12px;
+  }
+  .lmdx-timeline-rail {
+    display: flex; flex-direction: column; align-items: center;
+  }
+  .lmdx-timeline-dot {
+    width: 11px; height: 11px; border-radius: 999px;
+    border: 2px solid var(--text-muted); background: var(--surface);
+    margin-top: 6px; flex-shrink: 0;
+  }
+  .lmdx-timeline-item:not(:last-child) .lmdx-timeline-rail::after {
+    content: ""; flex: 1 1 auto; width: 0;
+    border-left: 2px dotted color-mix(in oklch, var(--text-muted) 55%, var(--border));
+    margin-top: 4px; margin-bottom: -6px;
+  }
+  .lmdx-timeline-content { padding-bottom: 18px; min-width: 0; }
+  .lmdx-timeline-item:last-child .lmdx-timeline-content { padding-bottom: 2px; }
+  .lmdx-timeline-title { font-weight: 650; color: var(--text); line-height: 1.38; margin: 0; }
+  .lmdx-timeline-time {
+    font-style: italic; font-size: 0.9em; color: var(--text-muted);
+    line-height: 1.4; margin: 2px 0 6px; font-variant-numeric: tabular-nums;
+  }
+  .lmdx-timeline-body > :first-child { margin-top: 0; }
+  .lmdx-timeline-body > :last-child { margin-bottom: 0; }
+
+  .lmdx-sequence {
+    list-style: none !important; padding-left: 0 !important;
+    margin: 14px 0 20px !important; max-width: var(--measure); display: flex; flex-direction: column;
+  }
+  .lmdx-sequence-item {
+    display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 12px; margin: 0 !important;
+  }
+  .lmdx-sequence-rail { display: flex; flex-direction: column; align-items: center; }
+  .lmdx-sequence-num {
+    width: 22px; height: 22px; border-radius: 999px;
+    border: 1.5px solid var(--accent);
+    background: color-mix(in oklch, var(--accent) 14%, var(--surface));
+    color: var(--accent); font-size: 11.5px; font-weight: 700;
+    font-variant-numeric: tabular-nums; display: inline-flex;
+    align-items: center; justify-content: center; margin-top: 2px; flex-shrink: 0;
+  }
+  .lmdx-sequence-item:not(:last-child) .lmdx-sequence-rail::after {
+    content: ""; flex: 1 1 auto; width: 0;
+    border-left: 1.5px dashed var(--border); margin-top: 4px; margin-bottom: -2px;
+  }
+  .lmdx-sequence-content { padding-bottom: 18px; min-width: 0; }
+  .lmdx-sequence-item:last-child .lmdx-sequence-content { padding-bottom: 2px; }
+  .lmdx-sequence-title { font-weight: 650; color: var(--text); line-height: 1.38; margin: 0; }
+  .lmdx-sequence-sub { font-size: 0.88em; color: var(--text-muted); line-height: 1.4; margin: 2px 0 6px; }
+  .lmdx-sequence-body > :first-child { margin-top: 0; }
+  .lmdx-sequence-body > :last-child { margin-bottom: 0; }
+
+  .lmdx-elicitations { margin: 22px 0 4px; max-width: var(--measure); }
+  .lmdx-elicitations-heading {
+    font-size: 1.04em; font-weight: 650; color: var(--text);
+    margin: 0 0 10px; line-height: 1.35;
+  }
+  .lmdx-elicitations-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px;
+  }
+  .lmdx-elicitation-card {
+    display: flex; flex-direction: column; justify-content: space-between; align-items: flex-start;
+    gap: 10px; width: 100%; min-height: 76px; padding: 12px 14px; text-align: left;
+    font-family: inherit; font-size: 13px; font-weight: 500; line-height: 1.4;
+    color: var(--text); background: var(--surface-2); border: 1px solid var(--border);
+    border-radius: 12px; cursor: pointer; user-select: none;
+    transition: border-color 140ms ease-out, background 140ms ease-out;
+  }
+  .lmdx-elicitation-card:hover {
+    border-color: var(--accent);
+    background: color-mix(in oklch, var(--accent) 7%, var(--surface-2));
+  }
+  .lmdx-elicitation-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .lmdx-elicitation-text { overflow-wrap: break-word; width: 100%; }
+  .lmdx-elicitation-arrow { font-size: 12.5px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+
+  .prose-checkbox { font-size: 1.02em; color: var(--text-muted); margin-right: 3px; user-select: none; }
+  .prose-checkbox.is-checked { color: var(--accent); }
+  .prose-details {
+    margin: 12px 0; max-width: var(--measure); padding: 10px 14px;
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
+  }
+  .prose-details > summary { cursor: pointer; font-weight: 600; user-select: none; }
+  .prose-line { margin: 0 0 0.45em; max-width: var(--measure); overflow-wrap: break-word; }
+  .prose-line-strong { font-weight: 650; color: var(--text); }
+  .prose-line-italic { font-style: italic; color: var(--text-muted); }
 
   .code-card { margin: 14px 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--code-bg); }
   .code-card-head {
@@ -1804,6 +2744,7 @@
     .tool-btn, .copy-code-btn, .lightbox-close { min-height: 44px; padding: 10px 14px; }
     .search-input { min-height: 44px; }
     .toc-item { min-height: 44px; align-items: center; }
+    .lmdx-elicitation-card { min-height: 64px; }
   }
   @media (max-width: 900px) {
     .shell { grid-template-columns: minmax(0, 1fr); padding: 16px 12px 48px; }
@@ -1818,6 +2759,7 @@
     .ui-tooltip { transform: none !important; }
   }
   @media print {
+    :root { color-scheme: light !important; }
     @page { size: A4; margin: 20mm 22mm 22mm; }
     .topbar, .toc, .copy-code-btn, .lightbox, .ui-tooltip, .empty-filter { display: none !important; }
     body { background: #fff !important; color: #111 !important; font-size: 10.5pt; line-height: 1.65; }
@@ -1836,7 +2778,18 @@
     .thinking-summary { color: #111 !important; }
     .code-card { background: #f9fafb !important; border: 1px solid #666 !important; }
     .code-card pre, .code-card code { white-space: pre-wrap !important; overflow-wrap: anywhere !important; color: #111 !important; }
-    figure, tr { break-inside: avoid; page-break-inside: avoid; }
+    .source-chip { background: #f3f4f6 !important; color: #222 !important; border: 1px solid #777 !important; }
+    .expansion-term { border-bottom: 1.5px dotted #222 !important; color: #111 !important; }
+    .expansion-mark { color: #333 !important; }
+    .lmdx-timeline-dot { background: #fff !important; border: 2px solid #222 !important; }
+    .lmdx-timeline-item:not(:last-child) .lmdx-timeline-rail::after { border-left: 2px dotted #666 !important; }
+    .lmdx-timeline-title, .lmdx-sequence-title, .lmdx-elicitations-heading { color: #111 !important; }
+    .lmdx-timeline-time, .lmdx-sequence-sub { color: #444 !important; }
+    .lmdx-sequence-num { background: #fff !important; color: #111 !important; border: 1.5px solid #111 !important; }
+    .lmdx-sequence-item:not(:last-child) .lmdx-sequence-rail::after { border-left: 1.5px dashed #666 !important; }
+    .lmdx-elicitations-grid { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)) !important; gap: 8px !important; }
+    .lmdx-elicitation-card { -webkit-appearance: none !important; appearance: none !important; background: #fff !important; color: #111 !important; border: 1px solid #555 !important; min-height: 0 !important; padding: 9px 11px !important; break-inside: avoid; }
+    .lmdx-timeline-item, .lmdx-sequence-item, figure, tr { break-inside: avoid; page-break-inside: avoid; }
   }`;
   }
 
@@ -1864,14 +2817,46 @@
   const tooltipEl = document.getElementById('uiTooltip');
 
   const totalTurns = document.querySelectorAll('details.turn').length;
+  const TIP_SELECTOR = '[data-tip], [data-has-def]';
 
   let tipTimer = null;
   let tipHideTimer = null;
   let tipActiveTrigger = null;
   let tipLastClosedAt = 0;
 
+  async function copyArchiveText(text) {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch { /* sandbox fallback below */ }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      Object.assign(ta.style, { position: 'fixed', top: '-9999px', left: '-9999px', opacity: '0' });
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return Boolean(ok);
+    } catch {
+      return false;
+    }
+  }
+
+  function resolveTriggerTipText(trigger) {
+    if (!trigger) return '';
+    const direct = trigger.getAttribute('data-tip');
+    if (direct) return direct;
+    const defEl = trigger.querySelector ? trigger.querySelector('.expansion-def') : null;
+    return defEl ? (defEl.textContent || '').trim() : '';
+  }
+
   function positionTooltip(trigger) {
-    const rect = trigger.getBoundingClientRect();
+    const rects = trigger.getClientRects ? trigger.getClientRects() : null;
+    const rect = (rects && rects.length > 0) ? rects[0] : trigger.getBoundingClientRect();
     const tipRect = tooltipEl.getBoundingClientRect();
     const gap = 8;
     let top = rect.bottom + gap;
@@ -1885,7 +2870,7 @@
   }
 
   function showTooltip(trigger, immediate) {
-    const text = trigger.getAttribute('data-tip');
+    const text = resolveTriggerTipText(trigger);
     if (!text) return;
     clearTimeout(tipTimer);
     clearTimeout(tipHideTimer);
@@ -1935,18 +2920,18 @@
   }
 
   document.addEventListener('pointerover', e => {
-    const trigger = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+    const trigger = e.target && e.target.closest ? e.target.closest(TIP_SELECTOR) : null;
     if (trigger && e.pointerType !== 'touch' && trigger !== tipActiveTrigger) showTooltip(trigger, false);
   });
   document.addEventListener('pointerout', e => {
-    const trigger = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
-    const rel = e.relatedTarget && e.relatedTarget.closest ? e.relatedTarget.closest('[data-tip]') : null;
+    const trigger = e.target && e.target.closest ? e.target.closest(TIP_SELECTOR) : null;
+    const rel = e.relatedTarget && e.relatedTarget.closest ? e.relatedTarget.closest(TIP_SELECTOR) : null;
     if (trigger && trigger === tipActiveTrigger && rel !== trigger && e.relatedTarget !== tooltipEl) hideTooltip(false);
   });
   tooltipEl.addEventListener('pointerenter', () => clearTimeout(tipHideTimer));
   tooltipEl.addEventListener('pointerleave', () => hideTooltip(false));
   document.addEventListener('focusin', e => {
-    const trigger = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+    const trigger = e.target && e.target.closest ? e.target.closest(TIP_SELECTOR) : null;
     if (trigger && trigger.matches(':focus-visible')) showTooltip(trigger, true);
   });
   document.addEventListener('focusout', () => hideTooltip(true));
@@ -2064,18 +3049,33 @@
   });
 
   document.addEventListener('click', async e => {
+    const defTrigger = e.target.closest('[data-has-def]');
+    if (defTrigger) {
+      if (tipActiveTrigger === defTrigger && tooltipEl.classList.contains('open')) hideTooltip(true);
+      else showTooltip(defTrigger, true);
+      return;
+    }
+
+    const promptBtn = e.target.closest('[data-copy-prompt]');
+    if (promptBtn) {
+      const promptTxt = (promptBtn.querySelector('.lmdx-elicitation-text')?.textContent || '').trim();
+      const arrowEl = promptBtn.querySelector('.lmdx-elicitation-arrow');
+      const origArrow = arrowEl ? arrowEl.textContent : '↳';
+      const ok = promptTxt ? await copyArchiveText(promptTxt) : false;
+      if (arrowEl) {
+        arrowEl.textContent = ok ? 'Copied' : 'Failed';
+        setTimeout(() => { arrowEl.textContent = origArrow; }, 1600);
+      }
+      return;
+    }
+
     const btn = e.target.closest('[data-copy-code]');
     if (!btn) return;
     const code = btn.closest('.code-card')?.querySelector('pre code')?.textContent || '';
     const orig = btn.textContent;
-    try {
-      await navigator.clipboard.writeText(code);
-      btn.textContent = 'Copied';
-      setTimeout(() => { btn.textContent = orig; }, 1600);
-    } catch {
-      btn.textContent = 'Failed';
-      setTimeout(() => { btn.textContent = orig; }, 1600);
-    }
+    const ok = await copyArchiveText(code);
+    btn.textContent = ok ? 'Copied' : 'Failed';
+    setTimeout(() => { btn.textContent = orig; }, 1600);
   });
 
   let lastLightboxTrigger = null;
@@ -2300,7 +3300,9 @@ ${getStandaloneArchiveScript()}
           : '';
 
         const cleanBodyHtml = (turn.html || '')
-          .replace(/<button[^>]*data-copy-code[^>]*>.*?<\/button>/gi, '');
+          .replace(/<button[^>]*data-copy-code[^>]*>.*?<\/button>/gi, '')
+          .replace(/<button[^>]*class="lmdx-elicitation-card"[^>]*>([\s\S]*?)<\/button>/gi, '<div class="lmdx-elicitation-card">$1</div>')
+          .replace(/<span class="expansion-def"[^>]*>[\s\S]*?<\/span>/gi, '');
 
         return (
           `<section class="turn-block ${isUser ? 'turn-user' : 'turn-gemini'}">` +
@@ -2409,17 +3411,56 @@ ${getStandaloneArchiveScript()}
   figure { margin: 14px 0; break-inside: avoid; page-break-inside: avoid; }
   figure img { display: block; max-width: 100%; max-height: 420px; object-fit: contain; border-radius: 4px; border: 1px solid var(--border); }
   figcaption { font-size: 9pt; color: var(--muted); margin-top: 5px; }
+  .inline-figure { margin: 16px auto; width: fit-content; max-width: 100%; text-align: center; }
+  .inline-figure img { margin: 0 auto; border-radius: 10px; }
+  .inline-figure figcaption { font-style: italic; text-align: center; max-width: 52ch; margin: 6px auto 0; }
   .prose p { margin: 0 0 14px 0; overflow-wrap: break-word; }
   .prose p:last-child { margin-bottom: 0; }
   .prose h1, .prose h2, .prose h3, .prose h4 { color: var(--primary); break-after: avoid; page-break-after: avoid; margin: 18px 0 8px; }
   .prose ul, .prose ol { margin: 0 0 14px 0; padding-left: 20px; }
   .prose li { margin-bottom: 5px; }
+  .prose li > p { margin-bottom: 5px; }
+  .prose li > p:last-child { margin-bottom: 0; }
   .prose blockquote { margin: 14px 0; padding: 9px 14px; border-left: 3px solid var(--accent-border); background: var(--surface); }
   .prose a { color: var(--accent); overflow-wrap: anywhere; }
   .prose code {
     font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 9.5pt;
     background: var(--surface); padding: 1px 5px; border-radius: 4px; overflow-wrap: anywhere;
   }
+  .source-chip {
+    display: inline-block; padding: 0 7px; margin: 0 2px; border-radius: 999px;
+    font-size: 8.5pt; line-height: 1.45; background: var(--surface);
+    border: 1px solid var(--border); color: var(--muted); text-decoration: none; white-space: nowrap;
+  }
+  .expansion-term { border-bottom: 1.5px dotted var(--muted); text-underline-offset: 2px; }
+  .expansion-mark { font-size: 0.72em; font-weight: 700; color: var(--accent); margin-left: 1px; vertical-align: super; }
+  .expansion-def { display: none !important; }
+  .lmdx-timeline { margin: 12px 0 18px; display: flex; flex-direction: column; }
+  .lmdx-timeline-item { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 10px; break-inside: avoid; page-break-inside: avoid; }
+  .lmdx-timeline-rail { display: flex; flex-direction: column; align-items: center; }
+  .lmdx-timeline-dot { width: 9px; height: 9px; border-radius: 999px; border: 1.8px solid var(--muted); background: var(--page-bg); margin-top: 5px; }
+  .lmdx-timeline-item:not(:last-child) .lmdx-timeline-rail::after { content: ""; flex: 1 1 auto; width: 0; border-left: 1.8px dotted var(--border); margin-top: 3px; margin-bottom: -5px; }
+  .lmdx-timeline-content { padding-bottom: 14px; min-width: 0; }
+  .lmdx-timeline-item:last-child .lmdx-timeline-content { padding-bottom: 2px; }
+  .lmdx-timeline-title, .lmdx-sequence-title { font-weight: 700; color: var(--primary); line-height: 1.35; }
+  .lmdx-timeline-time, .lmdx-sequence-sub { font-style: italic; font-size: 9.5pt; color: var(--muted); margin: 1px 0 5px; }
+  .lmdx-sequence { list-style: none !important; padding-left: 0 !important; margin: 12px 0 18px !important; display: flex; flex-direction: column; }
+  .lmdx-sequence-item { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 10px; margin: 0 !important; break-inside: avoid; page-break-inside: avoid; }
+  .lmdx-sequence-rail { display: flex; flex-direction: column; align-items: center; }
+  .lmdx-sequence-num { width: 19px; height: 19px; border-radius: 999px; border: 1.5px solid var(--accent-border); color: var(--accent); font-size: 8.5pt; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; margin-top: 2px; }
+  .lmdx-sequence-item:not(:last-child) .lmdx-sequence-rail::after { content: ""; flex: 1 1 auto; width: 0; border-left: 1.5px dashed var(--border); margin-top: 3px; margin-bottom: -2px; }
+  .lmdx-sequence-content { padding-bottom: 14px; min-width: 0; }
+  .lmdx-elicitations { margin: 18px 0 4px; break-inside: avoid; page-break-inside: avoid; }
+  .lmdx-elicitations-heading { font-weight: 700; color: var(--primary); margin: 0 0 8px; }
+  .lmdx-elicitations-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .lmdx-elicitation-card { display: flex; flex-direction: column; justify-content: space-between; gap: 8px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); font-size: 9.5pt; line-height: 1.38; }
+  .lmdx-elicitation-arrow { font-size: 9pt; color: var(--muted); }
+  .prose-checkbox { color: var(--muted); margin-right: 3px; }
+  .prose-checkbox.is-checked { color: var(--accent); }
+  .prose-details { margin: 10px 0; padding: 8px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; }
+  .prose-line { margin: 0 0 5px; }
+  .prose-line-strong { font-weight: 700; color: var(--primary); }
+  .prose-line-italic { font-style: italic; color: var(--muted); }
   .code-card { margin: 14px 0; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: var(--surface); }
   .code-card-head { padding: 4px 10px; background: var(--code-head); font-size: 9pt; font-family: ui-monospace, Consolas, monospace; color: var(--muted); }
   .code-card pre { margin: 0; padding: 10px 12px; font-size: 9.5pt; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
@@ -2626,7 +3667,8 @@ ${getStandaloneArchiveScript()}
       if (!(prefs.privacyScrub && prefs.scrubThinking)) {
         clickedThoughtToggles = await expandAllThoughts(setStatus);
       }
-      let session = await extractSessionData(setStatus);
+      const expansionDefs = await harvestInlineExpansions(setStatus);
+      let session = await extractSessionData(setStatus, expansionDefs);
 
       if (!session.turns.length) {
         setStatus('No conversation turns found on this page', true);

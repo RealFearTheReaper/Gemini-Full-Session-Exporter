@@ -1,5 +1,5 @@
   // =========================================================================
-  // 3. Auto-Scroll History Loader & Thinking Panel Expander
+  // 3. Auto-Scroll History Loader, Thinking Expander & Inline Definition Harvester
   // =========================================================================
 
   function findChatScroller() {
@@ -145,4 +145,88 @@
         // ignore
       }
     }
+  }
+
+  async function harvestInlineExpansions(setStatus) {
+    const defsMap = new WeakMap();
+    try {
+      const proseScopes = queryAllDeep(document, 'message-content p, message-content li, message-content td, message-content blockquote');
+      const candidates = [];
+      const seen = new Set();
+
+      for (const scope of proseScopes) {
+        if (scope.closest && scope.closest('model-thoughts, thought-content, spark-thinking-steps, code-block, pre')) continue;
+        const btns = queryAllDeep(scope, 'button, [role="button"]');
+        for (const btn of btns) {
+          if (seen.has(btn)) continue;
+          seen.add(btn);
+          if (btn.closest && btn.closest('source-footnote, sources-carousel-inline, [class*="source" i], [class*="citation" i], [class*="footnote" i]')) continue;
+          if (queryAllDeep(btn, 'img').some(isContentImage)) continue;
+          const term = extractCleanUiText(btn, { stripQuestionMarkBadge: true });
+          if (!term || term.length > 72 || isKnownActionChromeLabel(term) || /^[^\n]{1,48}\s\+\s*\d+$/.test(term) || /^\[\d+\]$/.test(term)) continue;
+          candidates.push({ btn, term });
+        }
+      }
+
+      const limit = Math.min(candidates.length, 15);
+      for (let i = 0; i < limit; i++) {
+        const { btn, term } = candidates[i];
+        const directAttr =
+          btn.getAttribute('data-definition') ||
+          btn.getAttribute('definition') ||
+          btn.getAttribute('data-tooltip') ||
+          btn.getAttribute('mattooltip') ||
+          btn.getAttribute('aria-description') || '';
+        if (directAttr.trim()) {
+          defsMap.set(btn, cleanText(directAttr));
+          continue;
+        }
+
+        const overlayRoot = document.querySelector('.cdk-overlay-container');
+        const beforeOverlay = overlayRoot ? cleanText(overlayRoot.innerText || overlayRoot.textContent || '') : '';
+        const parentEl = btn.parentElement;
+        const beforeParent = parentEl ? extractCleanUiText(parentEl, { stripQuestionMarkBadge: true }) : '';
+
+        if (typeof setStatus === 'function' && limit > 2) {
+          setStatus(`Capturing inline definitions (${i + 1}/${limit})…`);
+        }
+
+        try {
+          btn.click();
+          await sleep(85);
+
+          let foundDef = '';
+          if (overlayRoot) {
+            const panes = Array.from(overlayRoot.querySelectorAll('.cdk-overlay-pane, [role="tooltip"], [role="dialog"]'));
+            for (const pane of panes) {
+              const txt = extractCleanUiText(pane);
+              if (txt && txt !== term && txt !== beforeOverlay && txt.length >= 6 && txt.length <= 360) {
+                foundDef = txt.startsWith(term) ? txt.slice(term.length).replace(/^[\s:—–-]+/, '').trim() || txt : txt;
+              }
+            }
+          }
+          if (!foundDef && parentEl) {
+            const afterParent = extractCleanUiText(parentEl, { stripQuestionMarkBadge: true });
+            if (afterParent && afterParent.length > beforeParent.length + 5) {
+              const diff = afterParent.replace(beforeParent, '').replace(/^[\s?:—–-]+/, '').trim();
+              if (diff.length >= 6 && diff.length <= 360) foundDef = diff;
+            }
+          }
+          if (foundDef) defsMap.set(btn, foundDef);
+
+          if (btn.getAttribute('aria-expanded') === 'true') {
+            btn.click();
+          } else {
+            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+            document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Escape', code: 'Escape', bubbles: true }));
+          }
+          await sleep(35);
+        } catch {
+          // Non-fatal: term text itself is still preserved during HTML serialization.
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+    return defsMap;
   }

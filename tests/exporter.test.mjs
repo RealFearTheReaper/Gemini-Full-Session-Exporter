@@ -16,6 +16,9 @@ function loadCoreHarness() {
     'src/core/00-constants-and-prefs.js',
     'src/core/01-dom-utils.js',
     'src/core/02-privacy-scrubber.js',
+    'src/core/04-image-pipeline.js',
+    'src/core/04b-rich-components.js',
+    'src/core/05-html-serializer.js',
     'src/core/06-session-extractor.js',
     'src/core/07-archive-styles.js',
     'src/core/08-archive-script.js',
@@ -24,7 +27,7 @@ function loadCoreHarness() {
     'src/core/11-handoff-and-share.js',
   ];
   const src = coreFiles.map(rel => fs.readFileSync(path.join(REPO_DIR, rel), 'utf8')).join('\n');
-  const wrapped = `(() => { 'use strict';\n${src}\nreturn { buildScrubRules, scrubText, scrubHtmlTextOnly, applyPrivacyScrub, normalizeShareTtl, normalizeEndpointUrl, toOriginPattern, buildShareRequestConfig, resolveNewChatUrl, extractHandoffBlockFromText, buildStandaloneHtml, buildPrintablePdfHtml, buildFilenameStem, DEFAULT_PREFS };\n})()`;
+  const wrapped = `(() => { 'use strict';\n${src}\nreturn { extractCleanUiText, serializeNodeToHtml, buildScrubRules, scrubText, scrubHtmlTextOnly, applyPrivacyScrub, normalizeShareTtl, normalizeEndpointUrl, toOriginPattern, buildShareRequestConfig, resolveNewChatUrl, extractHandoffBlockFromText, buildStandaloneHtml, buildPrintablePdfHtml, buildFilenameStem, DEFAULT_PREFS };\n})()`;
   const memStore = new Map();
   const context = {
     URL,
@@ -44,6 +47,7 @@ function loadCoreHarness() {
     setTimeout,
     clearTimeout,
     console,
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
     window: { location: { origin: 'https://gemini.google.com', pathname: '/u/2/app', href: 'https://gemini.google.com/u/2/app' } },
     document: { title: 'Test Session - Google Gemini' },
     localStorage: {
@@ -430,4 +434,237 @@ test('PDF @bottom-left escapes backslashes and quotes in session title', () => {
     turns: [],
   }, 'test', h.DEFAULT_PREFS);
   assert.ok(pdf.includes('content: "Path C:\\\\foo &quot;bar&quot;";') || pdf.includes('content: "Path C:\\\\foo \\"bar\\"";'));
+});
+function makeMockEl(tag, attrs = {}, children = []) {
+  const el = {
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    id: attrs.id || '',
+    className: attrs.class || '',
+    attributes: { ...attrs },
+    children: [],
+    childNodes: [],
+    parentElement: null,
+    shadowRoot: null,
+    naturalWidth: attrs.naturalWidth || 0,
+    naturalHeight: attrs.naturalHeight || 0,
+    checked: Boolean(attrs.checked),
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k) ? String(this.attributes[k]) : null; },
+    hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k); },
+    contains(target) { let cur = target; while (cur) { if (cur === this) return true; cur = cur.parentElement; } return false; },
+    classList: {
+      contains(c) { return (el.className || '').split(/\s+/).includes(c); },
+    },
+    closest(sel) {
+      const targets = sel.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+      let cur = this;
+      while (cur) {
+        const ct = cur.tagName.toLowerCase();
+        const cc = (cur.className || '').toLowerCase();
+        for (const t of targets) {
+          if (t.startsWith('.') && cc.split(/\s+/).includes(t.slice(1))) return cur;
+          if (t === ct) return cur;
+        }
+        cur = cur.parentElement;
+      }
+      return null;
+    },
+    cloneNode(deep) {
+      const clonedKids = deep ? this.childNodes.map(c => c.nodeType === 3 ? makeMockText(c.nodeValue) : c.cloneNode(true)) : [];
+      return makeMockEl(tag, { ...this.attributes }, clonedKids);
+    },
+    remove() {
+      if (!this.parentElement) return;
+      this.parentElement.childNodes = this.parentElement.childNodes.filter(c => c !== this);
+      this.parentElement.children = this.parentElement.children.filter(c => c !== this);
+      this.parentElement = null;
+    },
+    querySelectorAll(sel) {
+      const parts = sel.split(',').map(s => s.trim()).filter(Boolean);
+      const out = [];
+      const matchesOne = (node, s) => {
+        const nt = node.tagName.toLowerCase();
+        const nc = typeof node.className === 'string' ? node.className : '';
+        if (s === '*') return true;
+        if (s === 'a[href]') return nt === 'a' && Boolean(node.getAttribute('href'));
+        if (s === '[role="button"]') return node.getAttribute('role') === 'button';
+        if (s === '[role="tooltip"]') return node.getAttribute('role') === 'tooltip';
+        const attrContains = s.match(/^\[([a-z0-9-]+)\*="([^"]+)"(?:\s+i)?\]$/i);
+        if (attrContains) {
+          const val = attrContains[1] === 'class' ? nc : (node.getAttribute(attrContains[1]) || '');
+          return val.toLowerCase().includes(attrContains[2].toLowerCase());
+        }
+        if (s.startsWith('.')) return nc.split(/\s+/).includes(s.slice(1));
+        return nt === s.toLowerCase();
+      };
+      const walk = n => {
+        for (const ch of n.children) {
+          if (parts.some(p => matchesOne(ch, p))) out.push(ch);
+          walk(ch);
+        }
+      };
+      walk(this);
+      return out;
+    },
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    },
+  };
+  for (const ch of children) {
+    const node = typeof ch === 'string' ? makeMockText(ch) : ch;
+    if (node.nodeType === 1) {
+      node.parentElement = el;
+      el.children.push(node);
+    }
+    el.childNodes.push(node);
+  }
+  Object.defineProperty(el, 'textContent', {
+    get() {
+      return this.childNodes.map(c => c.nodeType === 3 ? c.nodeValue : c.textContent).join('');
+    },
+  });
+  Object.defineProperty(el, 'innerText', {
+    get() { return this.textContent; },
+  });
+  return el;
+}
+
+function makeMockText(val) {
+  return { nodeType: 3, nodeValue: String(val) };
+}
+
+test('serializeNodeToHtml preserves inline <Expansion> buttons, definitions, source chips, and scrubs hidden defs', async () => {
+  const h = loadCoreHarness();
+  const expBtn = makeMockEl('button', { 'data-definition': 'Specialized cloud provider for dev@example.org GPU clusters.' }, [
+    'neocloud',
+    makeMockEl('span', { class: 'q-badge' }, ['?']),
+    makeMockEl('mat-icon', {}, ['help_outline']),
+  ]);
+  const plainExpBtn = makeMockEl('button', {}, ['tensor core', makeMockEl('mat-icon', {}, ['help'])]);
+  const srcChip = makeMockEl('source-footnote', {}, [
+    makeMockEl('button', { 'aria-label': 'View sources' }, ['Wikipedia + 3', makeMockEl('mat-icon', {}, ['link'])]),
+  ]);
+  const iconOnlyFootnote = makeMockEl('source-footnote', {}, [makeMockEl('mat-icon', {}, ['link'])]);
+
+  const para = makeMockEl('p', {}, [
+    'Volozh pivoted Nebius into a fast-growing ',
+    expBtn,
+    ' with ',
+    plainExpBtn,
+    ', landing major AI deals.   ',
+    srcChip,
+    iconOnlyFootnote,
+  ]);
+
+  const ctx = { allowThoughts: false, inlineContext: false, expansionDefs: null, imgCache: new Map(), seenInlineImgs: new Set(), embeddedImageCount: 0 };
+  const html = await h.serializeNodeToHtml(para, ctx);
+
+  assert.ok(html.includes('fast-growing <span class="expansion-term" tabindex="0" data-has-def>neocloud<sup class="expansion-mark" aria-hidden="true">?</sup><span class="expansion-def" hidden>Specialized cloud provider for dev@example.org GPU clusters.</span></span>'), html);
+  assert.ok(html.includes('with <span class="expansion-term">tensor core<sup class="expansion-mark" aria-hidden="true">?</sup></span>, landing'), html);
+  assert.ok(!html.includes('help_outline'), 'Material icon ligature must be stripped');
+  assert.ok(html.includes('major AI deals. <span class="source-chip">Wikipedia + 3</span>'), html);
+
+  const rules = h.buildScrubRules('');
+  const scrubbed = h.scrubHtmlTextOnly(html, rules, { redactions: 0 });
+  assert.ok(!scrubbed.includes('dev@example.org'), 'Privacy Scrub must redact PII inside hidden expansion-def');
+  assert.ok(scrubbed.includes('[REDACTED_EMAIL]'));
+});
+
+test('serializeNodeToHtml preserves Timeline and Sequence tracks without concatenating titles and dates', async () => {
+  const h = loadCoreHarness();
+  const timeline = makeMockEl('div', { class: 'minified-wrapper' }, [
+    makeMockEl('div', { class: 'row' }, [
+      makeMockEl('div', { class: 'rail' }, [makeMockEl('span', { class: 'circle' }, [])]),
+      makeMockEl('div', { class: 'body-col' }, [
+        makeMockEl('div', {}, ['Yandex search engine developed']),
+        makeMockEl('div', {}, ['1993–2000']),
+        makeMockEl('p', {}, ['Volozh and Segalovich build a Russian-language search engine.']),
+      ]),
+    ]),
+    makeMockEl('div', { class: 'row' }, [
+      makeMockEl('div', { class: 'rail' }, [makeMockEl('span', { class: 'circle' }, [])]),
+      makeMockEl('div', { class: 'body-col' }, [
+        makeMockEl('div', {}, ['Death of Ilya Segalovich']),
+        makeMockEl('div', {}, ['July 2013']),
+        makeMockEl('p', {}, ['Segalovich dies at age 48 in London.']),
+      ]),
+    ]),
+  ]);
+
+  const ctx = { allowThoughts: false, inlineContext: false, expansionDefs: null, imgCache: new Map(), seenInlineImgs: new Set(), embeddedImageCount: 0 };
+  const tHtml = await h.serializeNodeToHtml(timeline, ctx);
+  assert.ok(tHtml.includes('class="lmdx-timeline"'), tHtml);
+  assert.ok(tHtml.includes('<div class="lmdx-timeline-title">Yandex search engine developed</div>'), tHtml);
+  assert.ok(tHtml.includes('<div class="lmdx-timeline-time">1993–2000</div>'), tHtml);
+  assert.ok(!tHtml.includes('developed1993'), 'Timeline title and timestamp must never concatenate');
+
+  const sequence = makeMockEl('div', { class: 'lmdx-sequence-host' }, [
+    makeMockEl('div', {}, [
+      makeMockEl('div', {}, ['1']),
+      makeMockEl('div', {}, [
+        makeMockEl('div', {}, ['Verify build outputs']),
+        makeMockEl('div', {}, ['Requires Node.js 24']),
+        makeMockEl('p', {}, ['Run build check before tagging.']),
+      ]),
+    ]),
+    makeMockEl('div', {}, [
+      makeMockEl('div', {}, ['2']),
+      makeMockEl('div', {}, [
+        makeMockEl('div', {}, ['Publish release']),
+        makeMockEl('p', {}, ['Push tag and upload MV3 archive.']),
+      ]),
+    ]),
+  ]);
+  const sHtml = await h.serializeNodeToHtml(sequence, ctx);
+  assert.ok(sHtml.includes('<ol class="lmdx-sequence">'), sHtml);
+  assert.ok(sHtml.includes('<span class="lmdx-sequence-num">1</span>'), sHtml);
+  assert.ok(sHtml.includes('<div class="lmdx-sequence-title">Verify build outputs</div>'), sHtml);
+});
+
+test('serializeNodeToHtml preserves inline image Source captions, strips false AI generated alt suffix, and renders Elicitations cards', async () => {
+  const h = loadCoreHarness();
+  const fakePng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const imgCard = makeMockEl('div', { class: 'inline-image-container' }, [
+    makeMockEl('button', {}, [
+      makeMockEl('img', {
+        src: fakePng,
+        alt: 'Ilya Segalovich, Yandex co-founder and CTO, AI generated',
+        naturalWidth: 387,
+        naturalHeight: 258,
+      }),
+    ]),
+    makeMockEl('div', { class: 'image-caption', 'aria-hidden': 'true' }, [
+      'Ilya Segalovich, Yandex co-founder and CTO. Source: ',
+      makeMockEl('a', { href: 'https://en.wikipedia.org/wiki/Ilya_Segalovich' }, ['Wikipedia']),
+    ]),
+  ]);
+
+  const elicit = makeMockEl('div', { class: 'elicitations-block' }, [
+    makeMockEl('div', {}, ['Want to dig deeper into any part of this story?']),
+    makeMockEl('div', {}, [
+      makeMockEl('button', {}, ['How the Yandex-Nebius split worked', makeMockEl('mat-icon', {}, ['subdirectory_arrow_right'])]),
+      makeMockEl('button', {}, ['Nebius Microsoft and Meta AI deals', makeMockEl('mat-icon', {}, ['redo'])]),
+      makeMockEl('button', {}, ['What happened to Russian Yandex']),
+    ]),
+  ]);
+
+  const root = makeMockEl('message-content', {}, [imgCard, elicit]);
+  const ctx = { allowThoughts: false, inlineContext: false, expansionDefs: null, imgCache: new Map(), seenInlineImgs: new Set(), embeddedImageCount: 0 };
+  const out = await h.serializeNodeToHtml(root, ctx);
+
+  assert.ok(out.includes('alt="Ilya Segalovich, Yandex co-founder and CTO"'), 'False ", AI generated" alt suffix must be stripped on sourced images');
+  assert.ok(out.includes('<figcaption>Ilya Segalovich, Yandex co-founder and CTO. Source: <a href="https://en.wikipedia.org/wiki/Ilya_Segalovich" target="_blank" rel="noopener noreferrer">Wikipedia</a></figcaption>'), out);
+  assert.ok(out.includes('<div class="lmdx-elicitations-heading">Want to dig deeper into any part of this story?</div>'), out);
+  assert.ok(out.includes('How the Yandex-Nebius split worked'), out);
+  assert.ok(!out.includes('subdirectory_arrow_right'), 'Icon ligatures must be stripped from elicitation cards');
+
+  const pdf = h.buildPrintablePdfHtml({
+    title: 'Rich Format Session',
+    exportedAt: '2026-12-22T18:30:00.000Z',
+    privacyScrubbed: false,
+    stats: { userTurns: 1, modelTurns: 1, embeddedImages: 1 },
+    turns: [{ role: 'model', html: out, plainText: 'Test', images: [], files: [], thoughtsHtml: '', thoughtsText: '' }],
+  }, 'rich-test', h.DEFAULT_PREFS);
+  assert.ok(pdf.includes('<div class="lmdx-elicitation-card">'), 'PDF view must convert interactive elicitation buttons into static print divs');
+  assert.ok(!pdf.includes('data-copy-prompt'), 'PDF view must not leave interactive copy-prompt buttons');
 });

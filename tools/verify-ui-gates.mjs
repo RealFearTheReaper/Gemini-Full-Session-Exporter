@@ -70,7 +70,22 @@ function buildArchiveHtmlFixture() {
       role: isUser ? 'user' : 'model',
       html: isUser
         ? `<p>Turn #${i + 1}: Inspect <code>${longToken}</code> and confirm layout integrity.</p>`
-        : `<p>Response #${i + 1}: Verified dark-first typography, wrapping rules, and zero horizontal overflow.</p><div class="code-card"><div class="code-card-head"><span class="code-lang">text</span><button type="button" class="copy-code-btn" data-copy-code data-tip="Copy code block to clipboard">Copy</button></div><pre><code class="language-text">${longToken}</code></pre></div>`,
+        : (i === 1
+          ? `<p>Yandex co-founders <b>Ilya Segalovich</b> and <b>Arkady Volozh</b> took divergent paths as Volozh built <span class="expansion-term" tabindex="0" data-has-def>neocloud<sup class="expansion-mark" aria-hidden="true">?</sup><span class="expansion-def" hidden>A specialized cloud provider focused on high-density GPU infrastructure for AI workloads.</span></span> infrastructure in Europe. <span class="source-chip">Wikipedia + 3</span></p>` +
+            `<h3>Founder Overview</h3>` +
+            `<figure class="inline-figure"><img src="data:image/svg+xml;utf8,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22360%22 height=%22230%22 viewBox=%220 0 360 230%22%3E%3Cdefs%3E%3ClinearGradient id=%22g%22 x1=%220%22 y1=%220%22 x2=%221%22 y2=%221%22%3E%3Cstop offset=%220%25%22 stop-color=%22%231e293b%22/%3E%3Cstop offset=%22100%25%22 stop-color=%22%230f172a%22/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width=%22360%22 height=%22230%22 rx=%2212%22 fill=%22url(%23g)%22/%3E%3Ccircle cx=%22180%22 cy=%2286%22 r=%2234%22 fill=%22%2338bdf8%22 fill-opacity=%220.22%22 stroke=%22%237dd3fc%22 stroke-width=%222%22/%3E%3Cpath d=%22M124 190c10-34 102-34 112 0%22 fill=%22%2338bdf8%22 fill-opacity=%220.18%22 stroke=%22%237dd3fc%22 stroke-width=%222%22/%3E%3Ctext x=%22180%22 y=%22214%22 fill=%22%2394a3b8%22 font-family=%22system-ui,sans-serif%22 font-size=%2212%22 text-anchor=%22middle%22%3E360x230 Centered Figure%3C/text%3E%3C/svg%3E" alt="Founder archival portrait" loading="lazy" tabindex="0" role="button" aria-label="View full-size image: Founder archival portrait" data-lightbox-img data-tip="Open full-size preview"><figcaption>Arkady Volozh, founder and CEO of Nebius Group. Source: <a href="https://en.wikipedia.org/wiki/Arkady_Volozh" target="_blank" rel="noopener noreferrer">Wikipedia</a></figcaption></figure>` +
+            `<h3>Key Milestones</h3>` +
+            `<div class="lmdx-timeline" role="list">` +
+            `<div class="lmdx-timeline-item" role="listitem"><div class="lmdx-timeline-rail" aria-hidden="true"><span class="lmdx-timeline-dot"></span></div><div class="lmdx-timeline-content"><div class="lmdx-timeline-title">Yandex search engine developed</div><div class="lmdx-timeline-time">1993-2000</div><div class="lmdx-timeline-body"><p>Volozh and Segalovich build a Russian-language search engine and incorporate Yandex in 2000.</p></div></div></div>` +
+            `<div class="lmdx-timeline-item" role="listitem"><div class="lmdx-timeline-rail" aria-hidden="true"><span class="lmdx-timeline-dot"></span></div><div class="lmdx-timeline-content"><div class="lmdx-timeline-title">Sanctions lifted and Nebius launched</div><div class="lmdx-timeline-time">March-August 2024</div><div class="lmdx-timeline-body"><p>Yandex N.V. divests Russian operations and rebrands as Nebius Group with Volozh as CEO. <span class="source-chip">Forbes + 2</span></p></div></div></div>` +
+            `<div class="lmdx-timeline-item" role="listitem"><div class="lmdx-timeline-rail" aria-hidden="true"><span class="lmdx-timeline-dot"></span></div><div class="lmdx-timeline-content"><div class="lmdx-timeline-title">AI infrastructure expansion</div><div class="lmdx-timeline-time">2025-2026</div><div class="lmdx-timeline-body"><p>Nebius signs multi-billion-dollar GPU cluster contracts across Europe and North America.</p></div></div></div>` +
+            `</div>` +
+            `<div class="lmdx-elicitations"><div class="lmdx-elicitations-heading">Want to dig deeper into any part of this story?</div><div class="lmdx-elicitations-grid">` +
+            `<button type="button" class="lmdx-elicitation-card" data-copy-prompt data-tip="Copy follow-up prompt to clipboard"><span class="lmdx-elicitation-text">How the Yandex-Nebius split worked</span><span class="lmdx-elicitation-arrow" aria-hidden="true">↳</span></button>` +
+            `<button type="button" class="lmdx-elicitation-card" data-copy-prompt data-tip="Copy follow-up prompt to clipboard"><span class="lmdx-elicitation-text">Nebius Microsoft and Meta AI deals</span><span class="lmdx-elicitation-arrow" aria-hidden="true">↳</span></button>` +
+            `<button type="button" class="lmdx-elicitation-card" data-copy-prompt data-tip="Copy follow-up prompt to clipboard"><span class="lmdx-elicitation-text">What happened to Russian Yandex</span><span class="lmdx-elicitation-arrow" aria-hidden="true">↳</span></button>` +
+            `</div></div>`
+          : `<p>Response #${i + 1}: Verified dark-first typography, wrapping rules, and zero horizontal overflow.</p><div class="code-card"><div class="code-card-head"><span class="code-lang">text</span><button type="button" class="copy-code-btn" data-copy-code data-tip="Copy code block to clipboard">Copy</button></div><pre><code class="language-text">${longToken}</code></pre></div>`),
       plainText: isUser ? `Turn #${i + 1}: Inspect ${longToken}` : `Response #${i + 1}: Verified layout.`,
       thoughtsHtml: isUser ? '' : `<p>Checked turn ${i + 1} tokens.</p>`,
       thoughtsText: isUser ? '' : `Checked turn ${i + 1} tokens.`,
@@ -224,9 +239,10 @@ function startFixtureServer(archiveHtml) {
     }
   });
   return new Promise(resolve => {
-    server.listen(0, '127.0.0.1', () => {
+    const loopHost = process.env.GFSE_LOOPBACK_HOST || '127.0.0.1';
+    server.listen(0, loopHost, () => {
       const addr = server.address();
-      resolve({ server, baseUrl: `http://127.0.0.1:${addr.port}` });
+      resolve({ server, baseUrl: `http://${loopHost}:${addr.port}` });
     });
   });
 }
@@ -382,7 +398,7 @@ async function runAudit(outDir) {
       }
       const hostIcons = Array.from(document.querySelectorAll('.host-icon-btn')).slice(0, 4);
       for (const hb of hostIcons) {
-        hb.scrollIntoView({ block: 'center' });
+        hb.scrollIntoView({ block: 'center', behavior: 'instant' });
         const r = hb.getBoundingClientRect();
         const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
         if (hit !== hb && !hb.contains(hit)) hitFails.push('host-btn');
@@ -508,7 +524,7 @@ async function runAudit(outDir) {
     })()`);
     const saveRect = await cdp.evalExpr(`(() => {
       const el = document.getElementById('saveShareBtn');
-      el.scrollIntoView({ block: 'center' });
+      el.scrollIntoView({ block: 'center', behavior: 'instant' });
       const r = el.getBoundingClientRect();
       return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
     })()`);
@@ -542,6 +558,54 @@ async function runAudit(outDir) {
     assertOk(archDesk.overflowX <= 0, `archive desktop overflow ${archDesk.overflowX}px`);
     await saveShot(cdp, outDir, 'archive_1280x900_dark');
 
+    // Verify rich components in Turn #2: hit-test, expansion definition tooltip, elicitation card click, and scrolled screenshot
+    const richAudit = await cdp.evalExpr(`(() => {
+      const term = document.querySelector('.expansion-term[data-has-def]');
+      const card = document.querySelector('.lmdx-elicitation-card');
+      const figImg = document.querySelector('.inline-figure img');
+      if (!term || !card || !figImg) throw new Error('Missing rich components in archive fixture');
+      term.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const tr = term.getClientRects()[0];
+      const tHit = document.elementFromPoint(tr.left + tr.width / 2, tr.top + tr.height / 2);
+      const termHitOk = (tHit === term || term.contains(tHit));
+
+      const imgRect = figImg.getBoundingClientRect();
+      const turnRect = figImg.closest('.turn-content').getBoundingClientRect();
+      const centeredOk = imgRect.width <= 380 && Math.abs((imgRect.left + imgRect.right) / 2 - (turnRect.left + turnRect.right) / 2) < 180;
+
+      card.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const cr = card.getBoundingClientRect();
+      const cHit = document.elementFromPoint(cr.left + cr.width / 2, cr.top + cr.height / 2);
+      const cardHitOk = (cHit === card || card.contains(cHit));
+      return { termHitOk, centeredOk, cardHitOk, cardHeight: cr.height };
+    })()`);
+    assertOk(richAudit.termHitOk, 'expansion-term failed elementFromPoint hit-test');
+    assertOk(richAudit.centeredOk, 'inline-figure img failed natural centered sizing');
+    assertOk(richAudit.cardHitOk && richAudit.cardHeight >= 60, 'lmdx-elicitation-card failed hit-test or min-height');
+
+    // Scroll to timeline + elicitations and capture rich view screenshot
+    await cdp.evalExpr(`document.querySelector('.lmdx-timeline').scrollIntoView({ block: 'center', behavior: 'instant' })`);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 120))`);
+    await saveShot(cdp, outDir, 'archive_1280x900_rich_dark');
+
+    // Click expansion-term to open definition tooltip, verify text, and dismiss with Escape
+    const termPt = await cdp.evalExpr(`(() => {
+      const term = document.querySelector('.expansion-term[data-has-def]');
+      term.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const r = term.getClientRects()[0];
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await cdp.realClick(termPt.x, termPt.y);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 120))`);
+    const defTipState = await cdp.evalExpr(`({
+      open: document.getElementById('uiTooltip').classList.contains('open'),
+      txt: document.getElementById('uiTooltip').textContent,
+    })`);
+    assertOk(defTipState.open && defTipState.txt.includes('high-density GPU'), 'expansion definition tooltip failed to open on click');
+    await saveShot(cdp, outDir, 'archive_1280x900_expansion_tip');
+    await cdp.pressKey('Escape');
+    await cdp.evalExpr(`window.scrollTo(0, 0)`);
+
     const themeRect = await cdp.evalExpr(`(() => { const r = document.getElementById('themeBtn').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
     await cdp.realClick(themeRect.x, themeRect.y);
     await cdp.evalExpr(`new Promise(r => setTimeout(r, 260))`);
@@ -556,6 +620,9 @@ async function runAudit(outDir) {
       topbar: getComputedStyle(document.querySelector('.topbar')).display,
       tip: getComputedStyle(document.getElementById('uiTooltip')).display,
     })`);
+    await cdp.evalExpr(`document.querySelector('.lmdx-timeline').scrollIntoView({ block: 'center', behavior: 'instant' })`);
+    await saveShot(cdp, outDir, 'archive_1280x900_rich_print');
+    await cdp.evalExpr(`window.scrollTo(0, 0)`);
     await cdp.send('Emulation.setEmulatedMedia', { media: '' });
     assertOk(printCheck.topbar === 'none' && printCheck.tip === 'none', '@media print did not hide archive chrome');
 
@@ -563,6 +630,9 @@ async function runAudit(outDir) {
     const archMobOverflow = await cdp.evalExpr(`document.documentElement.scrollWidth - window.innerWidth`);
     assertOk(archMobOverflow <= 0, `archive mobile overflow ${archMobOverflow}px`);
     await saveShot(cdp, outDir, 'archive_390x844_dark');
+    await cdp.evalExpr(`document.querySelector('.lmdx-elicitations').scrollIntoView({ block: 'center', behavior: 'instant' })`);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 100))`);
+    await saveShot(cdp, outDir, 'archive_390x844_rich_dark');
 
     console.log(
       `[UI GATES PASS] Gates 1-6 verified across 1280x900 + 390x844 | ` +

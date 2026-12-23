@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "CleanRoom Session Exporter for Gemini",
   "short_name": "CleanRoom Exporter",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "Export Gemini chats to dark-first HTML, PDF, or JSON with local Privacy Scrub and 1-click Clean-Room Handoff.",
   "homepage_url": "https://github.com/RealFearTheReaper/Gemini-Full-Session-Exporter",
   "permissions": [

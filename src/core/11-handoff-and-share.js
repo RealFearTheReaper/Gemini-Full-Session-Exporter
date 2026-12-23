@@ -84,7 +84,8 @@
       if (!(prefs.privacyScrub && prefs.scrubThinking)) {
         clickedThoughtToggles = await expandAllThoughts(setStatus);
       }
-      let session = await extractSessionData(setStatus);
+      const expansionDefs = await harvestInlineExpansions(setStatus);
+      let session = await extractSessionData(setStatus, expansionDefs);
 
       if (!session.turns.length) {
         setStatus('No conversation turns found on this page', true);

@@ -1,6 +1,6 @@
 # Chrome Web Store Listing — CleanRoom Session Exporter for Gemini
 
-> Last Updated: 2026-12-20
+> Last Updated: 2026-12-22
 
 ## Store Listing
 
@@ -98,3 +98,4 @@ node tools/generate-cws-assets.mjs
 | Version | Date | Changes | Status |
 | :--- | :--- | :--- | :--- |
 | 1.7.0 | 2026-12-19 | Initial Chrome MV3 release built from shared modular codebase with Userscript `v1.7.0` (`dist/cleanroom-session-exporter-mv3-v1.7.0.zip`) | Ready for CWS Submission |
+| 1.7.1 | 2026-12-22 | Preserve rich conversation formatting (Timeline, Sequence, inline Expansion definitions, source chips, attributed photos, and Elicitations follow-up cards) across HTML and PDF exports (`dist/cleanroom-session-exporter-mv3-v1.7.1.zip`) | Ready for CWS Submission |

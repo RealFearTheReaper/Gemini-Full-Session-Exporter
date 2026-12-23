@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented in this file.
 
+## [v1.7.1] - 2026-12-22
+
+### Added
+- Rich Gemini component preservation in HTML and PDF exports for chronological `<Timeline>` tracks, numbered `<Sequence>` steppers, inline `<Expansion>` term definitions (with WCAG 2.2 SC 1.4.13 hover, focus, and tap tooltips), inline source attribution pills (`<source-footnote>`), copyable closing `<ElicitationsGroup>` and `<FollowUp>` prompt cards, and checklist checkboxes.
+- Non-blocking `harvestInlineExpansions` pass during export to capture live inline term definitions before serialization while keeping Privacy Scrub coverage across hidden definition text and follow-up cards.
+- Sandbox-safe clipboard fallback (`execCommand('copy')`) inside standalone HTML archives so code and follow-up prompt copy buttons work inside `sandbox allow-scripts` hosted share viewers.
+
+### Fixed
+- Fixed inline `<button>` stripping in `05-html-serializer.js` that deleted `<Expansion>` specialist terms out of mid-sentence prose.
+- Fixed adjacent block `<div>` unwrapping that concatenated `<Timeline>` milestone titles and dates without spacing (`Title1993-2000`) and stripped the vertical dotted timeline rail.
+- Fixed `<button>`-wrapped inline figures dropping visible `Source:` attribution captions and falsely retaining `, AI generated` `alt` suffixes on sourced web photos, and centered inline figures naturally within the `65ch` prose column instead of stretching small photos to `100%` container width.
+
 ## [v1.7.0] - 2026-12-19
 
 ### Added

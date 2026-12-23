@@ -5,7 +5,7 @@
 
 # Gemini Full Session Exporter
 
-Save any Google Gemini conversation in full—thinking steps, screenshots, generated images, Canvas chips, and file badges—as a clean offline archive. Switch to a fresh tab before long chats lose context using the live turn meter and 1-click Clean-Room Handoff. Runs 100% locally in your browser with zero external dependencies, shipped as both a **Userscript** and a **Chrome Manifest V3 extension** (`v1.7.0`).
+Save any Google Gemini conversation in full—thinking steps, timelines, steppers, inline term definitions, source chips, attributed photos, follow-up cards, Canvas chips, and file badges—as a clean offline archive. Switch to a fresh tab before long chats lose context using the live turn meter and 1-click Clean-Room Handoff. Runs 100% locally in your browser with zero external dependencies, shipped as both a **Userscript** and a **Chrome Manifest V3 extension** (`v1.7.1`).
 
 ## Install
 
@@ -13,12 +13,12 @@ Save any Google Gemini conversation in full—thinking steps, screenshots, gener
 
 1. Install [Tampermonkey](https://www.tampermonkey.net/) or [Violentmonkey](https://violentmonkey.github.io/).
 2. Open the raw script link for 1-click install and updates:
-   - **[Install Gemini Full Session Exporter (`v1.7.0`)](https://raw.githubusercontent.com/RealFearTheReaper/Gemini-Full-Session-Exporter/main/gemini-full-session-exporter.user.js)**
+   - **[Install Gemini Full Session Exporter (`v1.7.1`)](https://raw.githubusercontent.com/RealFearTheReaper/Gemini-Full-Session-Exporter/main/gemini-full-session-exporter.user.js)**
 3. Open any Google Gemini chat and use the floating toolbar.
 
 ### Option 2: Chrome Manifest V3 Extension (`CleanRoom Session Exporter for Gemini`)
 
-1. Download `dist/cleanroom-session-exporter-mv3-v1.7.0.zip` (unzip it) or use the `dist/chrome-mv3/` folder from this repository.
+1. Download `dist/cleanroom-session-exporter-mv3-v1.7.1.zip` (unzip it) or use the `dist/chrome-mv3/` folder from this repository.
 2. Open `chrome://extensions`, toggle **Developer mode** on (top-right), click **Load unpacked**, and select `dist/chrome-mv3/`.
 3. Pin **CleanRoom Exporter** from the Chrome toolbar puzzle menu for 1-click exports, Privacy Scrub toggling, and optional Hosted Share settings.
 

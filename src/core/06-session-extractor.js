@@ -80,6 +80,8 @@
 
     const ctx = {
       allowThoughts: false,
+      inlineContext: false,
+      expansionDefs: null,
       imgCache,
       seenInlineImgs: new Set(seenImgSrcs),
       embeddedImageCount: 0,
@@ -115,7 +117,7 @@
     };
   }
 
-  async function extractSparkThinking(container, imgCache, counters) {
+  async function extractSparkThinking(container, imgCache, counters, expansionDefs = null) {
     const sparkBlocks = filterOutNested(queryAllDeep(container, 'spark-thinking-steps, .spark-thinking-container'));
     if (!sparkBlocks.length) return null;
 
@@ -134,7 +136,7 @@
         for (const row of rows) {
           const isToolStep = Boolean(row.querySelector('gem-icon, .step-icon, mat-icon'));
           const textNode = row.querySelector('.step-text') || row;
-          const tCtx = { allowThoughts: true, imgCache, seenInlineImgs: new Set(), embeddedImageCount: 0 };
+          const tCtx = { allowThoughts: true, inlineContext: false, expansionDefs, imgCache, seenInlineImgs: new Set(), embeddedImageCount: 0 };
           const rowHtml = (await serializeNodeToHtml(textNode, tCtx)).trim();
           const rowTxt = cleanText(textNode.innerText || textNode.textContent || '');
           counters.images += tCtx.embeddedImageCount;
@@ -151,7 +153,7 @@
       } else {
         const collapsible = queryAllDeep(block, '.thinking-collapsible, .steps-list')[0];
         if (collapsible) {
-          const tCtx = { allowThoughts: true, imgCache, seenInlineImgs: new Set(), embeddedImageCount: 0 };
+          const tCtx = { allowThoughts: true, inlineContext: false, expansionDefs, imgCache, seenInlineImgs: new Set(), embeddedImageCount: 0 };
           const h = (await serializeNodeToHtml(collapsible, tCtx)).trim();
           const txt = cleanText(collapsible.innerText || collapsible.textContent || '');
           counters.images += tCtx.embeddedImageCount;
@@ -173,7 +175,7 @@
     };
   }
 
-  async function extractStandardThinking(container, imgCache, counters) {
+  async function extractStandardThinking(container, imgCache, counters, expansionDefs = null) {
     const thoughtBlocks = filterOutNested(queryAllDeep(container, 'model-thoughts, .thoughts-container'));
     if (!thoughtBlocks.length) return null;
 
@@ -183,7 +185,7 @@
     for (const tb of thoughtBlocks) {
       const contentNodes = getStandardThoughtContentNodes(tb);
       for (const target of contentNodes) {
-        const tCtx = { allowThoughts: true, imgCache, seenInlineImgs: new Set(), embeddedImageCount: 0 };
+        const tCtx = { allowThoughts: true, inlineContext: false, expansionDefs, imgCache, seenInlineImgs: new Set(), embeddedImageCount: 0 };
         const tHtml = (await serializeNodeToHtml(target, tCtx)).trim();
         const tTxt = cleanText(target.innerText || target.textContent || '');
         counters.images += tCtx.embeddedImageCount;
@@ -204,9 +206,9 @@
     };
   }
 
-  async function extractModelTurn(container, imgCache, counters) {
-    const sparkThoughts = await extractSparkThinking(container, imgCache, counters);
-    const stdThoughts = await extractStandardThinking(container, imgCache, counters);
+  async function extractModelTurn(container, imgCache, counters, expansionDefs = null) {
+    const sparkThoughts = await extractSparkThinking(container, imgCache, counters, expansionDefs);
+    const stdThoughts = await extractStandardThinking(container, imgCache, counters, expansionDefs);
 
     let thoughtsTitle = '';
     let thoughtsHtml = '';
@@ -241,7 +243,7 @@
     const targets = contentBlocks.length ? filterOutNested(contentBlocks) : [container];
 
     const seenInlineImgs = new Set();
-    const rCtx = { allowThoughts: false, imgCache, seenInlineImgs, embeddedImageCount: 0 };
+    const rCtx = { allowThoughts: false, inlineContext: false, expansionDefs, imgCache, seenInlineImgs, embeddedImageCount: 0 };
 
     const htmlParts = [];
     const textParts = [];
@@ -284,7 +286,7 @@
     };
   }
 
-  async function extractSessionData(setStatus) {
+  async function extractSessionData(setStatus, expansionDefs = null) {
     const imgCache = new Map();
     const counters = { images: 0, files: 0, thoughts: 0 };
     const turns = [];
@@ -304,7 +306,7 @@
           queryAllDeep(viewer, 'response-container')[0] ||
           queryAllDeep(viewer, 'message-content')[0];
         if (respEl) {
-          const m = await extractModelTurn(respEl, imgCache, counters);
+          const m = await extractModelTurn(respEl, imgCache, counters, expansionDefs);
           if (m.plainText || m.thoughtsText || m.images.length) turns.push(m);
         }
       }
@@ -320,7 +322,7 @@
           const u = await extractUserTurn(el, imgCache, counters);
           if (u.plainText || u.images.length || u.files.length) turns.push(u);
         } else {
-          const m = await extractModelTurn(el, imgCache, counters);
+          const m = await extractModelTurn(el, imgCache, counters, expansionDefs);
           if (m.plainText || m.thoughtsText || m.images.length) turns.push(m);
         }
       }

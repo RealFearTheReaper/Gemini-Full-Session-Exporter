@@ -22,14 +22,46 @@
   const tooltipEl = document.getElementById('uiTooltip');
 
   const totalTurns = document.querySelectorAll('details.turn').length;
+  const TIP_SELECTOR = '[data-tip], [data-has-def]';
 
   let tipTimer = null;
   let tipHideTimer = null;
   let tipActiveTrigger = null;
   let tipLastClosedAt = 0;
 
+  async function copyArchiveText(text) {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch { /* sandbox fallback below */ }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      Object.assign(ta.style, { position: 'fixed', top: '-9999px', left: '-9999px', opacity: '0' });
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return Boolean(ok);
+    } catch {
+      return false;
+    }
+  }
+
+  function resolveTriggerTipText(trigger) {
+    if (!trigger) return '';
+    const direct = trigger.getAttribute('data-tip');
+    if (direct) return direct;
+    const defEl = trigger.querySelector ? trigger.querySelector('.expansion-def') : null;
+    return defEl ? (defEl.textContent || '').trim() : '';
+  }
+
   function positionTooltip(trigger) {
-    const rect = trigger.getBoundingClientRect();
+    const rects = trigger.getClientRects ? trigger.getClientRects() : null;
+    const rect = (rects && rects.length > 0) ? rects[0] : trigger.getBoundingClientRect();
     const tipRect = tooltipEl.getBoundingClientRect();
     const gap = 8;
     let top = rect.bottom + gap;
@@ -43,7 +75,7 @@
   }
 
   function showTooltip(trigger, immediate) {
-    const text = trigger.getAttribute('data-tip');
+    const text = resolveTriggerTipText(trigger);
     if (!text) return;
     clearTimeout(tipTimer);
     clearTimeout(tipHideTimer);
@@ -93,18 +125,18 @@
   }
 
   document.addEventListener('pointerover', e => {
-    const trigger = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+    const trigger = e.target && e.target.closest ? e.target.closest(TIP_SELECTOR) : null;
     if (trigger && e.pointerType !== 'touch' && trigger !== tipActiveTrigger) showTooltip(trigger, false);
   });
   document.addEventListener('pointerout', e => {
-    const trigger = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
-    const rel = e.relatedTarget && e.relatedTarget.closest ? e.relatedTarget.closest('[data-tip]') : null;
+    const trigger = e.target && e.target.closest ? e.target.closest(TIP_SELECTOR) : null;
+    const rel = e.relatedTarget && e.relatedTarget.closest ? e.relatedTarget.closest(TIP_SELECTOR) : null;
     if (trigger && trigger === tipActiveTrigger && rel !== trigger && e.relatedTarget !== tooltipEl) hideTooltip(false);
   });
   tooltipEl.addEventListener('pointerenter', () => clearTimeout(tipHideTimer));
   tooltipEl.addEventListener('pointerleave', () => hideTooltip(false));
   document.addEventListener('focusin', e => {
-    const trigger = e.target && e.target.closest ? e.target.closest('[data-tip]') : null;
+    const trigger = e.target && e.target.closest ? e.target.closest(TIP_SELECTOR) : null;
     if (trigger && trigger.matches(':focus-visible')) showTooltip(trigger, true);
   });
   document.addEventListener('focusout', () => hideTooltip(true));
@@ -222,18 +254,33 @@
   });
 
   document.addEventListener('click', async e => {
+    const defTrigger = e.target.closest('[data-has-def]');
+    if (defTrigger) {
+      if (tipActiveTrigger === defTrigger && tooltipEl.classList.contains('open')) hideTooltip(true);
+      else showTooltip(defTrigger, true);
+      return;
+    }
+
+    const promptBtn = e.target.closest('[data-copy-prompt]');
+    if (promptBtn) {
+      const promptTxt = (promptBtn.querySelector('.lmdx-elicitation-text')?.textContent || '').trim();
+      const arrowEl = promptBtn.querySelector('.lmdx-elicitation-arrow');
+      const origArrow = arrowEl ? arrowEl.textContent : '↳';
+      const ok = promptTxt ? await copyArchiveText(promptTxt) : false;
+      if (arrowEl) {
+        arrowEl.textContent = ok ? 'Copied' : 'Failed';
+        setTimeout(() => { arrowEl.textContent = origArrow; }, 1600);
+      }
+      return;
+    }
+
     const btn = e.target.closest('[data-copy-code]');
     if (!btn) return;
     const code = btn.closest('.code-card')?.querySelector('pre code')?.textContent || '';
     const orig = btn.textContent;
-    try {
-      await navigator.clipboard.writeText(code);
-      btn.textContent = 'Copied';
-      setTimeout(() => { btn.textContent = orig; }, 1600);
-    } catch {
-      btn.textContent = 'Failed';
-      setTimeout(() => { btn.textContent = orig; }, 1600);
-    }
+    const ok = await copyArchiveText(code);
+    btn.textContent = ok ? 'Copied' : 'Failed';
+    setTimeout(() => { btn.textContent = orig; }, 1600);
   });
 
   let lastLightboxTrigger = null;

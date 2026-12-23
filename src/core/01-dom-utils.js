@@ -2,6 +2,10 @@
   // 1. DOM & Shadow-DOM Traversal Helpers (Trusted Types Safe)
   // =========================================================================
 
+  const ICON_LIGATURE_RE = /^(?:link|open_in_new|arrow_outward|arrow_forward|arrow_right_alt|subdirectory_arrow_right|redo|undo|reply|help|help_outline|info|info_outline|expand_more|expand_less|chevron_right|chevron_left|keyboard_arrow_down|keyboard_arrow_up|keyboard_arrow_right|public|language|search|content_copy|check|close|more_vert|more_horiz|thumb_up|thumb_down|volume_up|auto_awesome|spark|edit|share|download)$/i;
+
+  const ACTION_CHROME_LABEL_RE = /^(?:copy|copy code|copy table|copy response|copied|share|export to sheets|open in docs|open in colab|listen|read aloud|stop|good response|bad response|modify response|more|more options|show drafts|hide drafts|show thinking|hide thinking|retry|regenerate|edit|cancel|submit|send|google it|search google|double-check response|sources|view sources|show more|show less)$/i;
+
   function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
   }
@@ -51,6 +55,69 @@
       .trim();
   }
 
+  function isIconLigatureText(str) {
+    const t = String(str ?? '').trim();
+    return Boolean(t) && ICON_LIGATURE_RE.test(t);
+  }
+
+  function isKnownActionChromeLabel(str) {
+    const t = String(str ?? '').replace(/\s+/g, ' ').trim();
+    return Boolean(t) && ACTION_CHROME_LABEL_RE.test(t);
+  }
+
+  function extractCleanUiText(root, { stripQuestionMarkBadge = false, allowRootAriaHidden = false } = {}) {
+    if (!root) return '';
+    const skippedTags = new Set([
+      'script', 'style', 'noscript', 'template', 'svg',
+      'mat-icon', 'gem-icon', 'gem-icon-button', 'mat-ripple',
+      'mat-progress-spinner', 'mat-progress-bar',
+    ]);
+
+    function walk(node, isRoot) {
+      if (!node) return '';
+      if (node.nodeType === Node.TEXT_NODE) return node.nodeValue || '';
+      if (node.nodeType !== Node.ELEMENT_NODE) return '';
+      if (node.id === UI_ID) return '';
+
+      const tag = node.tagName.toLowerCase();
+      if (skippedTags.has(tag)) return '';
+
+      if ((!isRoot || !allowRootAriaHidden) && node.getAttribute('aria-hidden') === 'true') {
+        return '';
+      }
+
+      const cls = typeof node.className === 'string' ? node.className : '';
+      if (/\b(cdk-visually-hidden|visually-hidden|sr-only|screen-reader-model-response-label)\b/i.test(cls)) {
+        return '';
+      }
+      if (/\b(material-icons|material-symbols|google-symbols)\b/i.test(cls)) {
+        return '';
+      }
+
+      if (!isRoot && stripQuestionMarkBadge && node.children.length === 0) {
+        const leaf = (node.textContent || '').trim();
+        if (leaf === '?') return '';
+      }
+
+      if (!isRoot && node.children.length === 0 && isIconLigatureText(node.textContent || '')) {
+        if (/\bicon\b/i.test(cls) || tag === 'i') return '';
+      }
+
+      const childHost = (node.shadowRoot && node.shadowRoot.childNodes.length > 0)
+        ? node.shadowRoot
+        : node;
+      let acc = '';
+      for (const ch of childHost.childNodes) {
+        acc += walk(ch, false);
+      }
+      return acc;
+    }
+
+    const raw = walk(root, true).replace(/\s+/g, ' ').trim();
+    if (!raw || isIconLigatureText(raw)) return '';
+    return raw;
+  }
+
   function formatExportTimestamp(isoStr, { dateOnly = false } = {}) {
     const d = new Date(isoStr);
     if (dateOnly) {
@@ -75,7 +142,7 @@
       'script', 'style', 'noscript', 'template', 'iframe',
       'button', 'mat-icon', 'gem-icon', 'gem-icon-button',
       'mat-ripple', 'mat-progress-spinner', 'mat-progress-bar',
-      'source-footnote', 'tts-control', 'message-actions',
+      'tts-control', 'message-actions',
       'response-actions', 'thumb-up-button', 'thumb-down-button',
       'copy-button', 'share-button',
     ]);
