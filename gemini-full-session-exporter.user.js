@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Full Session Exporter (HTML / PDF / JSON + Clean-Room Handoff)
 // @namespace    local.gemini.full.exporter
-// @version      1.7.1
+// @version      1.7.2
 // @description  Export full Gemini sessions as dark-first offline HTML, low-density PDF, JSON, or a 1-click hosted Share Link (BYO endpoint) with Privacy Scrub, plus a live session-depth meter and 1-click Clean-Room Handoff launcher.
 // @author       FearTheReaper
 // @license      MIT
@@ -9,12 +9,7 @@
 // @supportURL   https://github.com/RealFearTheReaper/Gemini-Full-Session-Exporter/issues
 // @updateURL    https://raw.githubusercontent.com/RealFearTheReaper/Gemini-Full-Session-Exporter/main/gemini-full-session-exporter.user.js
 // @downloadURL  https://raw.githubusercontent.com/RealFearTheReaper/Gemini-Full-Session-Exporter/main/gemini-full-session-exporter.user.js
-// @match        https://gemini.google.com/app*
-// @match        https://gemini.google.com/u/*/app*
-// @match        https://gemini.google.com/gem/*
-// @match        https://gemini.google.com/u/*/gem/*
-// @match        https://gemini.google.com/share/*
-// @match        https://gemini.google.com/u/*/share/*
+// @match        https://gemini.google.com/*
 // @grant        GM_registerMenuCommand
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
@@ -502,7 +497,14 @@
     return Boolean(t) && ACTION_CHROME_LABEL_RE.test(t);
   }
 
-  function extractCleanUiText(root, { stripQuestionMarkBadge = false, allowRootAriaHidden = false } = {}) {
+  const ACTION_CHROME_TAGS = new Set([
+    'message-actions', 'response-actions', 'tts-control',
+    'thumb-up-button', 'thumb-down-button', 'copy-button', 'share-button',
+  ]);
+
+  const ACTION_CHROME_CLASS_RE = /\b(code-block-decoration|buttons-container|action-buttons|response-footer|model-response-footer|feedback-buttons|copy-button|edit-button|thoughts-header-button)\b/i;
+
+  function extractCleanUiText(root, { stripQuestionMarkBadge = false, allowRootAriaHidden = false, skipActionChrome = false } = {}) {
     if (!root) return '';
     const skippedTags = new Set([
       'script', 'style', 'noscript', 'template', 'svg',
@@ -518,12 +520,16 @@
 
       const tag = node.tagName.toLowerCase();
       if (skippedTags.has(tag)) return '';
+      if (skipActionChrome && ACTION_CHROME_TAGS.has(tag)) return '';
 
       if ((!isRoot || !allowRootAriaHidden) && node.getAttribute('aria-hidden') === 'true') {
         return '';
       }
 
       const cls = typeof node.className === 'string' ? node.className : '';
+      if (skipActionChrome && ACTION_CHROME_CLASS_RE.test(cls)) {
+        return '';
+      }
       if (/\b(cdk-visually-hidden|visually-hidden|sr-only|screen-reader-model-response-label)\b/i.test(cls)) {
         return '';
       }
@@ -538,6 +544,15 @@
 
       if (!isRoot && node.children.length === 0 && isIconLigatureText(node.textContent || '')) {
         if (/\bicon\b/i.test(cls) || tag === 'i') return '';
+      }
+
+      if (tag === 'slot' && typeof node.assignedNodes === 'function') {
+        const assigned = node.assignedNodes({ flatten: true });
+        if (assigned && assigned.length > 0) {
+          let slottedAcc = '';
+          for (const ch of assigned) slottedAcc += walk(ch, false);
+          return slottedAcc;
+        }
       }
 
       const childHost = (node.shadowRoot && node.shadowRoot.childNodes.length > 0)
@@ -3843,16 +3858,171 @@ ${getStandaloneArchiveScript()}
     return true;
   }
 
+  let nextTurnUid = 1;
+  const turnUidMap = new WeakMap();
+  const turnCleanLenCache = new WeakMap();
+  let ledgerState = { routeKey: '', entries: [] };
+  let consumingHandoff = false;
+
+  function resetLiveSessionLedger() {
+    ledgerState = { routeKey: '', entries: [] };
+  }
+
+  function formatCompactChars(charCount, { short = false } = {}) {
+    const n = Math.max(0, Math.round(Number(charCount) || 0));
+    if (n <= 0) return short ? '' : '0 chars';
+    if (n < 1000) return short ? `${n}c` : `${n} chars`;
+    if (n < 99950) {
+      const k = (n / 1000).toFixed(1).replace(/\.0$/, '');
+      return short ? `~${k}k` : `~${k}k chars`;
+    }
+    const wholeK = Math.round(n / 1000);
+    return short ? `~${wholeK}k` : `~${wholeK}k chars`;
+  }
+
+  function normalizeConversationRouteKey(pathname = window.location.pathname) {
+    return String(pathname || '')
+      .replace(/^\/u\/\d+(?=\/|$)/, '')
+      .replace(/\/+$/, '') || '/';
+  }
+
+  function isActiveTurnElement(el) {
+    if (!el) return false;
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      if ((cur.hasAttribute && cur.hasAttribute('hidden')) || (cur.getAttribute && cur.getAttribute('aria-hidden') === 'true')) {
+        return false;
+      }
+      if (typeof getComputedStyle === 'function') {
+        try {
+          if (getComputedStyle(cur)?.display === 'none') return false;
+        } catch { /* ignore detached or mock nodes */ }
+      }
+      cur = cur.parentElement || (cur.parentNode && cur.parentNode.host) || null;
+    }
+    return true;
+  }
+
+  function getTurnUid(el) {
+    let uid = turnUidMap.get(el);
+    if (!uid) {
+      uid = nextTurnUid++;
+      turnUidMap.set(el, uid);
+    }
+    return uid;
+  }
+
+  function measureTurnEntry(el, role, forceFresh) {
+    const uid = getTurnUid(el);
+    const rawLen = (el.textContent || '').length;
+    if (!forceFresh && !el.shadowRoot) {
+      const cached = turnCleanLenCache.get(el);
+      if (cached && cached.rawLen === rawLen) {
+        return { uid, role, sig: cached.sig, chars: cached.cleanLen };
+      }
+    }
+    const txt = extractCleanUiText(el, { skipActionChrome: true });
+    const sig = `${role}:${txt.slice(0, 120)}`;
+    const cleanLen = txt.length;
+    turnCleanLenCache.set(el, { rawLen, cleanLen, sig });
+    return { uid, role, sig, chars: cleanLen };
+  }
+
   function measureLiveSessionState() {
     const isSharePage = /\/share\//.test(window.location.pathname);
-    const userNodes = filterOutNested(queryAllDeep(document, 'user-query'));
-    const modelNodes = filterOutNested(queryAllDeep(document, 'model-response, response-container'));
+    const routeKey = normalizeConversationRouteKey(window.location.pathname);
+    const mountedNodes = filterOutNested(
+      queryAllDeep(document, 'user-query, model-response, response-container')
+    ).filter(isActiveTurnElement);
+    const mounted = mountedNodes.map((el, idx) => {
+      const role = el.tagName.toLowerCase() === 'user-query' ? 'user' : 'model';
+      const forceFresh = idx >= mountedNodes.length - 2 || Boolean(el.shadowRoot);
+      return measureTurnEntry(el, role, forceFresh);
+    });
+
+    if (routeKey !== ledgerState.routeKey) {
+      const promotedFromNewChat =
+        ledgerState.routeKey === '/app' &&
+        routeKey.startsWith('/app/') &&
+        mounted.length > 0 &&
+        ledgerState.entries.length > 0 &&
+        mounted[0].uid === ledgerState.entries[0].uid;
+      if (promotedFromNewChat) {
+        ledgerState.routeKey = routeKey;
+      } else {
+        ledgerState = { routeKey, entries: [] };
+      }
+    }
+    if (routeKey === '/app' && mounted.length === 0) {
+      ledgerState.entries = [];
+    }
+
+    if (mounted.length > 0) {
+      const entries = ledgerState.entries;
+      if (entries.length === 0) {
+        ledgerState.entries = mounted.slice();
+      } else {
+        let offset = null;
+        for (let i = 0; i < mounted.length && offset === null; i++) {
+          const uid = mounted[i].uid;
+          for (let k = 0; k < entries.length; k++) {
+            if (entries[k].uid === uid) {
+              offset = k - i;
+              break;
+            }
+          }
+        }
+        if (offset === null && mounted[0].chars > 0) {
+          for (let k = 0; k < entries.length; k++) {
+            if (entries[k].sig !== mounted[0].sig) continue;
+            if (mounted.length > 1 && entries[k + 1]?.sig !== mounted[1].sig) continue;
+            offset = k;
+            break;
+          }
+        }
+
+        if (offset !== null && offset >= 0) {
+          for (let j = 0; j < mounted.length; j++) {
+            entries[offset + j] = mounted[j];
+          }
+          const scroller = typeof findChatScroller === 'function' ? findChatScroller() : null;
+          const hasMetrics = Boolean(
+            scroller &&
+            Number.isFinite(scroller.scrollHeight) &&
+            Number.isFinite(scroller.scrollTop) &&
+            Number.isFinite(scroller.clientHeight)
+          );
+          const nearBottom = !hasMetrics || (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight) < 160;
+          if (nearBottom && offset + mounted.length < entries.length) {
+            entries.length = offset + mounted.length;
+          }
+        } else if (offset !== null && offset < 0) {
+          const prefix = mounted.slice(0, -offset);
+          const combined = prefix.concat(entries);
+          for (let j = -offset; j < mounted.length; j++) {
+            combined[j] = mounted[j];
+          }
+          ledgerState.entries = combined;
+        } else {
+          ledgerState.entries = mounted.slice();
+        }
+      }
+    }
+
+    let userTurns = 0;
+    let modelTurns = 0;
     let charCount = 0;
-    for (const n of userNodes) charCount += (n.textContent || '').length;
-    for (const n of modelNodes) charCount += (n.textContent || '').length;
+    for (const entry of ledgerState.entries) {
+      if (entry.role === 'user') userTurns++;
+      else modelTurns++;
+      charCount += entry.chars;
+    }
 
     let detectedHandoff = '';
-    const recentModels = modelNodes.slice(-2).reverse();
+    const recentModels = mountedNodes
+      .filter(el => el.tagName.toLowerCase() !== 'user-query')
+      .slice(-2)
+      .reverse();
     for (const mNode of recentModels) {
       const codeBlocks = queryAllDeep(mNode, 'pre code, pre, code-block');
       for (const cb of codeBlocks) {
@@ -3867,8 +4037,8 @@ ${getStandaloneArchiveScript()}
 
     return {
       isSharePage,
-      userTurns: userNodes.length,
-      modelTurns: modelNodes.length,
+      userTurns,
+      modelTurns,
       charCount,
       detectedHandoff,
     };
@@ -3886,8 +4056,8 @@ ${getStandaloneArchiveScript()}
         .replace(/^\s*Gemini\s*[-|–—]?\s*/i, '')
         .trim() || 'Gemini Session'
     );
-    const userNodes = filterOutNested(queryAllDeep(document, 'user-query'));
-    const modelNodes = filterOutNested(queryAllDeep(document, 'model-response, response-container'));
+    const userNodes = filterOutNested(queryAllDeep(document, 'user-query')).filter(isActiveTurnElement);
+    const modelNodes = filterOutNested(queryAllDeep(document, 'model-response, response-container')).filter(isActiveTurnElement);
 
     const grabText = (node, maxLen) => {
       if (!node) return '';
@@ -3942,53 +4112,63 @@ ${getStandaloneArchiveScript()}
   }
 
   async function tryConsumeIncomingHandoff() {
-    if (!window.location.search.includes('vm_handoff=1')) return;
-    let pending = readPendingHandoff();
-    if (!pending) {
-      const fromAsync = await PlatformAdapter.getPref(PENDING_HANDOFF_KEY, null);
-      if (fromAsync) {
-        try {
-          const parsed = typeof fromAsync === 'string' ? JSON.parse(fromAsync) : fromAsync;
-          if (parsed && typeof parsed.prompt === 'string' && parsed.prompt.trim() &&
-              typeof parsed.createdAt === 'number' && (Date.now() - parsed.createdAt) <= HANDOFF_TTL_MS) {
-            pending = parsed;
-          } else {
+    if (consumingHandoff || !window.location.search.includes('vm_handoff=1')) return;
+    consumingHandoff = true;
+    try {
+      let pending = readPendingHandoff();
+      if (!pending) {
+        const fromAsync = await PlatformAdapter.getPref(PENDING_HANDOFF_KEY, null);
+        if (fromAsync) {
+          try {
+            const parsed = typeof fromAsync === 'string' ? JSON.parse(fromAsync) : fromAsync;
+            if (parsed && typeof parsed.prompt === 'string' && parsed.prompt.trim() &&
+                typeof parsed.createdAt === 'number' && (Date.now() - parsed.createdAt) <= HANDOFF_TTL_MS) {
+              pending = parsed;
+            } else {
+              clearPendingHandoff();
+            }
+          } catch {
             clearPendingHandoff();
           }
-        } catch {
-          clearPendingHandoff();
         }
       }
-    }
-    try {
-      const cleanUrl = new URL(window.location.href);
-      cleanUrl.searchParams.delete('vm_handoff');
-      window.history.replaceState(null, '', cleanUrl.toString());
-    } catch { /* ignore */ }
+      try {
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete('vm_handoff');
+        window.history.replaceState(null, '', cleanUrl.toString());
+      } catch { /* ignore */ }
 
-    if (!pending) return;
+      if (!pending) {
+        consumingHandoff = false;
+        return;
+      }
 
-    let attempts = 0;
-    const maxAttempts = 55;
-    const timer = setInterval(() => {
-      attempts++;
-      const composer = findGeminiComposer();
-      if (composer) {
-        clearInterval(timer);
-        clearPendingHandoff();
-        const ok = populateGeminiComposer(composer, pending.prompt);
-        if (ok) {
-          uiApi?.setStatus('Handoff pre-filled - press Enter');
-          setTimeout(() => { if (!isExporting) uiApi?.setStatus(''); }, 6000);
-        } else {
+      let attempts = 0;
+      const maxAttempts = 55;
+      const timer = setInterval(() => {
+        attempts++;
+        const composer = findGeminiComposer();
+        if (composer) {
+          clearInterval(timer);
+          consumingHandoff = false;
+          clearPendingHandoff();
+          const ok = populateGeminiComposer(composer, pending.prompt);
+          if (ok) {
+            uiApi?.setStatus('Handoff pre-filled - press Enter');
+            setTimeout(() => { if (!isExporting) uiApi?.setStatus(''); }, 6000);
+          } else {
+            uiApi?.setStatus('Handoff copied - press Ctrl+V', false);
+          }
+        } else if (attempts >= maxAttempts) {
+          clearInterval(timer);
+          consumingHandoff = false;
+          clearPendingHandoff();
           uiApi?.setStatus('Handoff copied - press Ctrl+V', false);
         }
-      } else if (attempts >= maxAttempts) {
-        clearInterval(timer);
-        clearPendingHandoff();
-        uiApi?.setStatus('Handoff copied - press Ctrl+V', false);
-      }
-    }, 150);
+      }, 150);
+    } catch {
+      consumingHandoff = false;
+    }
   }
 
   // =========================================================================
@@ -4447,9 +4627,11 @@ ${getStandaloneArchiveScript()}
           ? popover
           : (handoffMenu.classList.contains('open') ? handoffMenu : null);
         if (curOpenPanel && !curOpenPanel.contains(trigger)) return;
+        const latestText = trigger.getAttribute('data-tip');
+        if (!latestText) return;
         if (activeTipTrigger && activeTipTrigger !== trigger) activeTipTrigger.removeAttribute('aria-describedby');
         activeTipTrigger = trigger;
-        tipEl.textContent = text;
+        tipEl.textContent = latestText;
         tipEl.dataset.instant = instant ? 'true' : 'false';
         tipEl.setAttribute('aria-hidden', 'false');
         tipEl.classList.add('open');
@@ -4458,6 +4640,14 @@ ${getStandaloneArchiveScript()}
       };
       if (instant) openNow();
       else tipTimer = setTimeout(openNow, 260);
+    }
+
+    function refreshActive() {
+      if (!tipEl.classList.contains('open') || !activeTipTrigger) return;
+      const nextText = activeTipTrigger.getAttribute('data-tip');
+      if (!nextText) { hide(true); return; }
+      if (tipEl.textContent !== nextText) tipEl.textContent = nextText;
+      position(activeTipTrigger);
     }
 
     shadow.addEventListener('pointerover', e => {
@@ -4477,7 +4667,13 @@ ${getStandaloneArchiveScript()}
     });
     shadow.addEventListener('focusout', () => hide(true));
 
-    return { show, hide, isOpen: () => tipEl.classList.contains('open') };
+    return {
+      show,
+      hide,
+      isOpen: () => tipEl.classList.contains('open'),
+      getActiveTrigger: () => activeTipTrigger,
+      refreshActive,
+    };
   }
 
   function attachBarDragController({ host, bar, dragHandle, clampToViewport, applySavedPosition, resetPosition, onDragStart }) {
@@ -4599,41 +4795,52 @@ ${getStandaloneArchiveScript()}
 
   function loadSavedPosition() {
     try {
-      const raw = safeStorageGet(STORAGE_POS_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      if (typeof parsed?.left === 'number' && typeof parsed?.top === 'number' &&
-          Number.isFinite(parsed.left) && Number.isFinite(parsed.top)) {
-        return { left: parsed.left, top: parsed.top };
-      }
+      const parsed = JSON.parse(safeStorageGet(STORAGE_POS_KEY) || 'null');
+      if (Number.isFinite(parsed?.left) && Number.isFinite(parsed?.top)) return { left: parsed.left, top: parsed.top };
     } catch { /* ignore */ }
     return null;
   }
 
-  function savePosition(left, top) {
-    safeStorageSet(STORAGE_POS_KEY, JSON.stringify({ left: Math.round(left), top: Math.round(top) }));
+  function savePosition(left, top) { safeStorageSet(STORAGE_POS_KEY, JSON.stringify({ left: Math.round(left), top: Math.round(top) })); }
+  function clearSavedPosition() { safeStorageRemove(STORAGE_POS_KEY); }
+
+  let mountAbortCtrl = null;
+
+  function isExportableGeminiRoute() {
+    const routeKey = normalizeConversationRouteKey(window.location.pathname);
+    if (/^\/(?:app|chat)(?:\/|$)/i.test(routeKey) || /^\/(?:gem|share)\//i.test(routeKey)) return true;
+    const activeTurns = queryAllDeep(document, 'user-query, model-response, response-container, share-turn-viewer');
+    if (activeTurns.some(isActiveTurnElement)) return true;
+    const composer = findGeminiComposer();
+    if (composer && isActiveTurnElement(composer)) {
+      const r = composer.getBoundingClientRect ? composer.getBoundingClientRect() : null;
+      if (!r || (r.width > 40 && r.height > 12)) return true;
+    }
+    return false;
   }
 
-  function clearSavedPosition() {
-    safeStorageRemove(STORAGE_POS_KEY);
+  function formatHandoffMenuSummary(state) {
+    const charsLabel = formatCompactChars(state.charCount);
+    const turnWord = state.userTurns === 1 ? 'turn' : 'turns';
+    return state.userTurns > 0
+      ? `Current session: ${state.userTurns} ${turnWord} (${charsLabel}). Choose how to launch a clean-room continuation:`
+      : 'Start a fresh Gemini tab with clean context:';
   }
 
   function mountUI() {
-    if (document.getElementById(UI_ID) || !document.body) return;
+    const existing = document.getElementById(UI_ID);
+    if (existing && existing.isConnected) { uiApi?.syncRouteVisibility?.(); return; }
+    if (!document.body) return;
+    if (mountAbortCtrl) mountAbortCtrl.abort();
+    mountAbortCtrl = new AbortController();
+    const { signal } = mountAbortCtrl;
 
     currentPrefs = loadPrefs();
     const prefs = currentPrefs;
 
     const host = document.createElement('div');
     host.id = UI_ID;
-    Object.assign(host.style, {
-      position: 'fixed',
-      right: '12px',
-      bottom: '12px',
-      zIndex: '2147483647',
-      touchAction: 'manipulation',
-      maxWidth: 'calc(100vw - 24px)',
-    });
+    Object.assign(host.style, { position: 'fixed', right: '12px', bottom: '12px', zIndex: '2147483647', touchAction: 'manipulation', maxWidth: 'calc(100vw - 24px)' });
 
     const shadow = host.attachShadow({ mode: 'open' });
     const styleEl = document.createElement('style');
@@ -4723,6 +4930,7 @@ ${getStandaloneArchiveScript()}
 
     let collapsed = safeStorageGet(STORAGE_COLLAPSED_KEY) === '1';
     let toolbarHidden = safeStorageGet(STORAGE_HIDDEN_KEY) === '1';
+    let routeEligible = isExportableGeminiRoute();
     let latestHandoffState = { isSharePage: false, userTurns: 0, modelTurns: 0, charCount: 0, detectedHandoff: '' };
     let dragCtrl = { isDragging: () => false };
 
@@ -4753,10 +4961,7 @@ ${getStandaloneArchiveScript()}
     function openHandoffMenu() {
       tipCtrl.hide(true, true);
       closePopover(false);
-      const kChars = Math.max(1, Math.round(latestHandoffState.charCount / 1000));
-      hm.hmSummary.textContent = latestHandoffState.userTurns > 0
-        ? `Current session: ${latestHandoffState.userTurns} ${latestHandoffState.userTurns === 1 ? 'turn' : 'turns'} (~${kChars}k chars). Choose how to launch a clean-room continuation:`
-        : 'Start a fresh Gemini tab with clean context:';
+      hm.hmSummary.textContent = formatHandoffMenuSummary(latestHandoffState);
       hm.hmAskBtn.style.display = latestHandoffState.isSharePage ? 'none' : '';
       handoffMenu.classList.add('open');
       handoffMenu.setAttribute('aria-hidden', 'false');
@@ -4789,19 +4994,30 @@ ${getStandaloneArchiveScript()}
       handoffBtn.style.display = visible ? '' : 'none';
       if (!visible) return;
       const { userTurns, charCount, detectedHandoff } = latestHandoffState;
-      const kChars = Math.round(charCount / 1000);
+      const turnWord = userTurns === 1 ? 'turn' : 'turns';
+      const fullLabel = formatCompactChars(charCount);
+      const shortLabel = formatCompactChars(charCount, { short: true });
+      const prevLabel = handoffBtn.textContent;
       if (detectedHandoff) {
         handoffBtn.dataset.state = 'ready';
         handoffBtn.textContent = 'Handoff Ready';
         handoffBtn.setAttribute('data-tip', 'Clean-Room Handoff detected! Click once to open a fresh Gemini tab with this handoff pre-filled (and copied).');
       } else if (userTurns >= prefs.handoffTurnThreshold || charCount >= prefs.handoffCharThreshold) {
         handoffBtn.dataset.state = 'warn';
-        handoffBtn.textContent = `Handoff · ${userTurns}t`;
-        handoffBtn.setAttribute('data-tip', `Session depth: ${userTurns} ${userTurns === 1 ? 'turn' : 'turns'} (~${kChars}k chars). Recommended before starting a new build phase to avoid compaction drift.`);
+        handoffBtn.textContent = shortLabel ? `Handoff · ${userTurns}t · ${shortLabel}` : `Handoff · ${userTurns}t`;
+        handoffBtn.setAttribute('data-tip', `Session depth: ${userTurns} ${turnWord} (${fullLabel}). Recommended before starting a new build phase to avoid compaction drift.`);
       } else {
         handoffBtn.dataset.state = 'normal';
-        handoffBtn.textContent = userTurns > 0 ? `Handoff · ${userTurns}t` : 'Handoff';
-        handoffBtn.setAttribute('data-tip', `Clean-Room Handoff (${userTurns} ${userTurns === 1 ? 'turn' : 'turns'}, ~${kChars}k chars): launch a fresh Gemini chat tab with context pre-filled`);
+        handoffBtn.textContent = userTurns > 0 ? `Handoff · ${userTurns}t${shortLabel ? ' · ' + shortLabel : ''}` : 'Handoff';
+        handoffBtn.setAttribute('data-tip', `Clean-Room Handoff (${userTurns} ${turnWord}, ${fullLabel}): launch a fresh Gemini chat tab with context pre-filled`);
+      }
+      if (handoffBtn.textContent !== prevLabel && host.style.left) {
+        requestAnimationFrame(reclampIfPositioned);
+      }
+      if (tipCtrl.getActiveTrigger() === handoffBtn) tipCtrl.refreshActive();
+      if (handoffMenu.classList.contains('open')) {
+        hm.hmSummary.textContent = formatHandoffMenuSummary(latestHandoffState);
+        hm.hmAskBtn.style.display = latestHandoffState.isSharePage ? 'none' : '';
       }
     }
 
@@ -4861,6 +5077,8 @@ ${getStandaloneArchiveScript()}
       refreshHandoffMeter();
     });
 
+    handoffBtn.addEventListener('pointerenter', () => refreshHandoffMeter());
+    handoffBtn.addEventListener('focus', () => refreshHandoffMeter());
     handoffBtn.addEventListener('click', () => {
       refreshHandoffMeter();
       if (latestHandoffState.detectedHandoff) {
@@ -4898,14 +5116,14 @@ ${getStandaloneArchiveScript()}
       const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
       if (popover.classList.contains('open') && !path.includes(popover) && !path.includes(settingsBtn)) closePopover(false);
       if (handoffMenu.classList.contains('open') && !path.includes(handoffMenu) && !path.includes(handoffBtn)) closeHandoffMenu(false);
-    });
+    }, { signal });
     document.addEventListener('keydown', e => {
       if (e.key === 'Escape') {
         if (tipCtrl.isOpen()) { e.stopPropagation(); tipCtrl.hide(true, true); }
         else if (handoffMenu.classList.contains('open')) { e.stopPropagation(); closeHandoffMenu(true); }
         else if (popover.classList.contains('open')) { e.stopPropagation(); closePopover(true); }
       }
-    });
+    }, { signal });
 
     function clampToViewport(left, top) {
       const rect = host.getBoundingClientRect();
@@ -4951,7 +5169,8 @@ ${getStandaloneArchiveScript()}
     }
 
     function applyHiddenState() {
-      if (toolbarHidden) {
+      host.dataset.routeHidden = routeEligible ? 'false' : 'true';
+      if (toolbarHidden || !routeEligible) {
         closePopover(false);
         closeHandoffMenu(false);
         tipCtrl.hide(true, true);
@@ -4959,6 +5178,14 @@ ${getStandaloneArchiveScript()}
       } else {
         host.style.display = '';
         requestAnimationFrame(reclampIfPositioned);
+      }
+    }
+
+    function syncRouteVisibility() {
+      const nextEligible = isExportableGeminiRoute();
+      if (nextEligible !== routeEligible || host.dataset.routeHidden !== (nextEligible ? 'false' : 'true')) {
+        routeEligible = nextEligible;
+        applyHiddenState();
       }
     }
 
@@ -4999,7 +5226,7 @@ ${getStandaloneArchiveScript()}
     applyHiddenState();
     const savedPos = loadSavedPosition();
     if (savedPos) requestAnimationFrame(() => applySavedPosition(savedPos));
-    window.addEventListener('resize', reclampIfPositioned);
+    window.addEventListener('resize', reclampIfPositioned, { signal });
 
     uiApi = {
       setStatus(msg, isError = false) {
@@ -5045,10 +5272,13 @@ ${getStandaloneArchiveScript()}
         syncPrefsUI();
       },
       getState() {
+        syncRouteVisibility();
         refreshHandoffMeter();
         return {
           userTurns: latestHandoffState.userTurns,
           charCount: latestHandoffState.charCount,
+          formattedChars: formatCompactChars(latestHandoffState.charCount),
+          routeEligible,
           handoffReady: Boolean(latestHandoffState.detectedHandoff),
           handoffWarn: latestHandoffState.userTurns >= prefs.handoffTurnThreshold || latestHandoffState.charCount >= prefs.handoffCharThreshold,
           privacyScrub: Boolean(prefs.privacyScrub),
@@ -5057,6 +5287,7 @@ ${getStandaloneArchiveScript()}
       },
       resetPosition,
       refreshHandoffMeter,
+      syncRouteVisibility,
     };
   }
 
@@ -5083,16 +5314,69 @@ ${getStandaloneArchiveScript()}
   });
 
   let meterDebounceTimer = null;
+  let lastSeenHref = window.location.href;
+  let exporterBooted = false;
+
   function scheduleHandoffMeterRefresh() {
     if (meterDebounceTimer) return;
-    meterDebounceTimer = setTimeout(() => { meterDebounceTimer = null; uiApi?.refreshHandoffMeter?.(); }, 600);
+    meterDebounceTimer = setTimeout(() => { meterDebounceTimer = null; uiApi?.refreshHandoffMeter?.(); }, 350);
   }
 
-  initPrefsFromPlatform().finally(() => {
+  function onSpaUrlCheck(forceRefresh = false) {
+    const changed = window.location.href !== lastSeenHref;
+    if (changed) lastSeenHref = window.location.href;
     mountUI();
-    uiApi?.syncFromStorage?.();
-    tryConsumeIncomingHandoff();
-    const observer = new MutationObserver(() => { mountUI(); scheduleHandoffMeterRefresh(); });
-    observer.observe(document.documentElement, { childList: true, subtree: true });
-  });
+    uiApi?.syncRouteVisibility?.();
+    if (changed || forceRefresh) uiApi?.refreshHandoffMeter?.();
+    if (changed) tryConsumeIncomingHandoff();
+  }
+
+  function patchHistoryForSpa() {
+    if (!window.history || window.history.__gfseHistoryPatched) return;
+    try {
+      Object.defineProperty(window.history, '__gfseHistoryPatched', { value: true, enumerable: false, configurable: true });
+      for (const method of ['pushState', 'replaceState']) {
+        const orig = window.history[method];
+        if (typeof orig !== 'function') continue;
+        window.history[method] = function (...args) {
+          const ret = orig.apply(this, args);
+          queueMicrotask(() => onSpaUrlCheck(true));
+          return ret;
+        };
+      }
+    } catch { /* ignore read-only history */ }
+  }
+
+  function bootExporter() {
+    if (exporterBooted) return;
+    exporterBooted = true;
+    patchHistoryForSpa();
+    mountUI();
+    const observer = new MutationObserver(() => {
+      if (window.location.href !== lastSeenHref) onSpaUrlCheck(true);
+      else { mountUI(); uiApi?.syncRouteVisibility?.(); }
+      scheduleHandoffMeterRefresh();
+    });
+    if (document.documentElement) {
+      observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    }
+    window.addEventListener('popstate', () => onSpaUrlCheck(true));
+    window.addEventListener('hashchange', () => onSpaUrlCheck(true));
+    window.navigation?.addEventListener?.('navigatesuccess', () => onSpaUrlCheck(true));
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') onSpaUrlCheck(true);
+    });
+    setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      onSpaUrlCheck(true);
+    }, 1500);
+    Promise.race([initPrefsFromPlatform(), sleep(1500)]).finally(() => {
+      mountUI();
+      uiApi?.syncFromStorage?.();
+      tryConsumeIncomingHandoff();
+    });
+  }
+
+  if (document.body || document.readyState !== 'loading') bootExporter();
+  else document.addEventListener('DOMContentLoaded', bootExporter, { once: true });
 })();

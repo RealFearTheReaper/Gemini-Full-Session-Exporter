@@ -65,7 +65,14 @@
     return Boolean(t) && ACTION_CHROME_LABEL_RE.test(t);
   }
 
-  function extractCleanUiText(root, { stripQuestionMarkBadge = false, allowRootAriaHidden = false } = {}) {
+  const ACTION_CHROME_TAGS = new Set([
+    'message-actions', 'response-actions', 'tts-control',
+    'thumb-up-button', 'thumb-down-button', 'copy-button', 'share-button',
+  ]);
+
+  const ACTION_CHROME_CLASS_RE = /\b(code-block-decoration|buttons-container|action-buttons|response-footer|model-response-footer|feedback-buttons|copy-button|edit-button|thoughts-header-button)\b/i;
+
+  function extractCleanUiText(root, { stripQuestionMarkBadge = false, allowRootAriaHidden = false, skipActionChrome = false } = {}) {
     if (!root) return '';
     const skippedTags = new Set([
       'script', 'style', 'noscript', 'template', 'svg',
@@ -81,12 +88,16 @@
 
       const tag = node.tagName.toLowerCase();
       if (skippedTags.has(tag)) return '';
+      if (skipActionChrome && ACTION_CHROME_TAGS.has(tag)) return '';
 
       if ((!isRoot || !allowRootAriaHidden) && node.getAttribute('aria-hidden') === 'true') {
         return '';
       }
 
       const cls = typeof node.className === 'string' ? node.className : '';
+      if (skipActionChrome && ACTION_CHROME_CLASS_RE.test(cls)) {
+        return '';
+      }
       if (/\b(cdk-visually-hidden|visually-hidden|sr-only|screen-reader-model-response-label)\b/i.test(cls)) {
         return '';
       }
@@ -101,6 +112,15 @@
 
       if (!isRoot && node.children.length === 0 && isIconLigatureText(node.textContent || '')) {
         if (/\bicon\b/i.test(cls) || tag === 'i') return '';
+      }
+
+      if (tag === 'slot' && typeof node.assignedNodes === 'function') {
+        const assigned = node.assignedNodes({ flatten: true });
+        if (assigned && assigned.length > 0) {
+          let slottedAcc = '';
+          for (const ch of assigned) slottedAcc += walk(ch, false);
+          return slottedAcc;
+        }
       }
 
       const childHost = (node.shadowRoot && node.shadowRoot.childNodes.length > 0)

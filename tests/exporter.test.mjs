@@ -27,8 +27,18 @@ function loadCoreHarness() {
     'src/core/11-handoff-and-share.js',
   ];
   const src = coreFiles.map(rel => fs.readFileSync(path.join(REPO_DIR, rel), 'utf8')).join('\n');
-  const wrapped = `(() => { 'use strict';\n${src}\nreturn { extractCleanUiText, serializeNodeToHtml, buildScrubRules, scrubText, scrubHtmlTextOnly, applyPrivacyScrub, normalizeShareTtl, normalizeEndpointUrl, toOriginPattern, buildShareRequestConfig, resolveNewChatUrl, extractHandoffBlockFromText, buildStandaloneHtml, buildPrintablePdfHtml, buildFilenameStem, DEFAULT_PREFS };\n})()`;
+  const wrapped = `(() => { 'use strict';\n${src}\nreturn { extractCleanUiText, formatCompactChars, normalizeConversationRouteKey, measureLiveSessionState, resetLiveSessionLedger, serializeNodeToHtml, buildScrubRules, scrubText, scrubHtmlTextOnly, applyPrivacyScrub, normalizeShareTtl, normalizeEndpointUrl, toOriginPattern, buildShareRequestConfig, resolveNewChatUrl, extractHandoffBlockFromText, buildStandaloneHtml, buildPrintablePdfHtml, buildFilenameStem, DEFAULT_PREFS };\n})()`;
   const memStore = new Map();
+  let mockDocRoot = null;
+  const mockDocument = {
+    title: 'Test Session - Google Gemini',
+    querySelectorAll(sel) {
+      return mockDocRoot ? mockDocRoot.querySelectorAll(sel) : [];
+    },
+    querySelector(sel) {
+      return mockDocRoot ? mockDocRoot.querySelector(sel) : null;
+    },
+  };
   const context = {
     URL,
     Date,
@@ -41,6 +51,7 @@ function loadCoreHarness() {
     Array,
     Set,
     Map,
+    WeakMap,
     Error,
     Promise,
     encodeURIComponent,
@@ -49,14 +60,17 @@ function loadCoreHarness() {
     console,
     Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
     window: { location: { origin: 'https://gemini.google.com', pathname: '/u/2/app', href: 'https://gemini.google.com/u/2/app' } },
-    document: { title: 'Test Session - Google Gemini' },
+    document: mockDocument,
     localStorage: {
       getItem: k => memStore.has(k) ? memStore.get(k) : null,
       setItem: (k, v) => memStore.set(k, String(v)),
       removeItem: k => memStore.delete(k),
     },
   };
-  return vm.runInNewContext(wrapped, context, { filename: 'gfse-core-harness.js' });
+  const api = vm.runInNewContext(wrapped, context, { filename: 'gfse-core-harness.js' });
+  api._ctx = context;
+  api._setDocRoot = root => { mockDocRoot = root; };
+  return api;
 }
 
 function readPngDimensions(buf) {
@@ -235,6 +249,10 @@ test('MV3 manifest enforces minimal permissions, valid PNG icons, CSP-clean popu
     assert.ok(!manifest.host_permissions.includes(forbidden), `forbidden host_permission: ${forbidden}`);
   }
   assert.deepEqual(manifest.optional_host_permissions, ['https://*/*']);
+  assert.deepEqual(manifest.content_scripts[0].matches, ['https://gemini.google.com/*']);
+  const userscriptHeader = fs.readFileSync(path.join(REPO_DIR, 'src', 'meta', 'userscript.header.js'), 'utf8');
+  const matchLines = [...userscriptHeader.matchAll(/^\/\/\s*@match\s+(\S+)\s*$/gm)].map(m => m[1]);
+  assert.deepEqual(matchLines, ['https://gemini.google.com/*']);
 
   const mv3Dir = path.join(REPO_DIR, 'dist', 'chrome-mv3');
   for (const size of ['16', '32', '48', '128']) {
@@ -264,12 +282,14 @@ test('MV3 manifest enforces minimal permissions, valid PNG icons, CSP-clean popu
   assert.ok(!names.some(n => /CHROMEWEBSTORE|PRIVACY|\.git|node_modules/i.test(n)), 'ZIP must only contain extension runtime files');
 });
 
-test('version parity across header, manifest, popup, CHANGELOG, and README', () => {
+test('version parity across header, manifest, popup, CWS generator, CHANGELOG, and README', () => {
   const { version } = readVersions();
   const popupHtml = fs.readFileSync(path.join(REPO_DIR, 'src', 'mv3-popup.html'), 'utf8');
+  const cwsGen = fs.readFileSync(path.join(REPO_DIR, 'tools', 'generate-cws-assets.mjs'), 'utf8');
   const changelog = fs.readFileSync(path.join(REPO_DIR, 'CHANGELOG.md'), 'utf8');
   const readme = fs.readFileSync(path.join(REPO_DIR, 'README.md'), 'utf8');
   assert.ok(popupHtml.includes(`v${version}`), `popup.html missing v${version}`);
+  assert.ok(cwsGen.includes('readVersions()') && !/·\s*v\d+\.\d+\.\d+/.test(cwsGen), 'generate-cws-assets.mjs must interpolate readVersions() dynamically');
   assert.ok(changelog.includes(`## [v${version}]`), `CHANGELOG.md missing ## [v${version}]`);
   assert.ok(readme.includes(`v${version}`), `README.md missing v${version}`);
 });
@@ -463,6 +483,10 @@ function makeMockEl(tag, attrs = {}, children = []) {
         const cc = (cur.className || '').toLowerCase();
         for (const t of targets) {
           if (t.startsWith('.') && cc.split(/\s+/).includes(t.slice(1))) return cur;
+          const attrEq = t.match(/^\[([a-z0-9-]+)="([^"]+)"\]$/i);
+          if (attrEq && cur.getAttribute(attrEq[1]) === attrEq[2]) return cur;
+          const attrOnly = t.match(/^\[([a-z0-9-]+)\]$/i);
+          if (attrOnly && cur.hasAttribute(attrOnly[1])) return cur;
           if (t === ct) return cur;
         }
         cur = cur.parentElement;
@@ -667,4 +691,122 @@ test('serializeNodeToHtml preserves inline image Source captions, strips false A
   }, 'rich-test', h.DEFAULT_PREFS);
   assert.ok(pdf.includes('<div class="lmdx-elicitation-card">'), 'PDF view must convert interactive elicitation buttons into static print divs');
   assert.ok(!pdf.includes('data-copy-prompt'), 'PDF view must not leave interactive copy-prompt buttons');
+});
+
+test('formatCompactChars formats exact counts, 1-decimal thousands, and integer thousands', () => {
+  const h = loadCoreHarness();
+  assert.equal(h.formatCompactChars(0), '0 chars');
+  assert.equal(h.formatCompactChars(0, { short: true }), '');
+  assert.equal(h.formatCompactChars(840), '840 chars');
+  assert.equal(h.formatCompactChars(840, { short: true }), '840c');
+  assert.equal(h.formatCompactChars(1000), '~1k chars');
+  assert.equal(h.formatCompactChars(1041), '~1k chars');
+  assert.equal(h.formatCompactChars(1041, { short: true }), '~1k');
+  assert.equal(h.formatCompactChars(1160), '~1.2k chars');
+  assert.equal(h.formatCompactChars(1800, { short: true }), '~1.8k');
+  assert.equal(h.formatCompactChars(54300), '~54.3k chars');
+  assert.equal(h.formatCompactChars(99949), '~99.9k chars');
+  assert.equal(h.formatCompactChars(99950), '~100k chars');
+  assert.equal(h.formatCompactChars(120000), '~120k chars');
+  assert.equal(h.formatCompactChars(120000, { short: true }), '~120k');
+});
+
+test('extractCleanUiText with skipActionChrome strips CSS/script/action chrome while keeping prose and inline Expansion terms', () => {
+  const h = loadCoreHarness();
+  const node = makeMockEl('model-response', {}, [
+    makeMockEl('style', {}, ['.card { color: red; } ' + 'x'.repeat(3000)]),
+    makeMockEl('script', {}, ['window.__boot = {};']),
+    makeMockEl('template', {}, ['hidden template text']),
+    makeMockEl('span', { class: 'cdk-visually-hidden' }, ['Gemini said']),
+    makeMockEl('span', { 'aria-hidden': 'true' }, ['ghost text']),
+    makeMockEl('mat-icon', {}, ['thumb_up']),
+    makeMockEl('span', { class: 'material-icons' }, ['content_copy']),
+    makeMockEl('message-content', {}, [
+      makeMockEl('p', {}, [
+        'Use ',
+        makeMockEl('button', { class: 'expansion-btn' }, ['neocloud']),
+        ' GPUs.',
+      ]),
+      makeMockEl('div', { class: 'code-block-decoration' }, ['javascript Copy code']),
+      makeMockEl('pre', {}, [makeMockEl('code', {}, ['const ok = true;'])]),
+    ]),
+    makeMockEl('div', { class: 'response-footer' }, ['Good response Bad response Share Copy']),
+    makeMockEl('message-actions', {}, ['More options']),
+  ]);
+
+  const clean = h.extractCleanUiText(node, { skipActionChrome: true });
+  assert.ok(clean.includes('Use neocloud GPUs.'), clean);
+  assert.ok(clean.includes('const ok = true;'), clean);
+  assert.ok(!clean.includes('color: red'), 'style CSS must be excluded');
+  assert.ok(!clean.includes('window.__boot'), 'script text must be excluded');
+  assert.ok(!clean.includes('hidden template'), 'template text must be excluded');
+  assert.ok(!clean.includes('Gemini said'), 'cdk-visually-hidden must be excluded');
+  assert.ok(!clean.includes('ghost text'), 'aria-hidden must be excluded');
+  assert.ok(!clean.includes('thumb_up'), 'mat-icon ligature must be excluded');
+  assert.ok(!clean.includes('content_copy'), 'material-icons ligature must be excluded');
+  assert.ok(!clean.includes('Copy code'), 'code-block-decoration must be excluded');
+  assert.ok(!clean.includes('Good response'), 'response-footer must be excluded');
+  assert.ok(!clean.includes('More options'), 'message-actions must be excluded');
+});
+
+test('measureLiveSessionState retains virtualized turns, ignores hidden SPA views, promotes /app to /app/<id>, and resets on route switch', () => {
+  const h = loadCoreHarness();
+  h.resetLiveSessionLedger();
+  h._ctx.window.location.pathname = '/u/0/app';
+
+  const u1 = makeMockEl('user-query', {}, ['First prompt about architecture.']);
+  const m1 = makeMockEl('model-response', {}, [
+    makeMockEl('style', {}, ['body{display:block}'.repeat(100)]),
+    makeMockEl('p', {}, ['First reply body.']),
+  ]);
+  const hiddenTurn = makeMockEl('div', { hidden: '' }, [
+    makeMockEl('user-query', {}, ['Cached inactive view turn should not count.']),
+  ]);
+  h._setDocRoot(makeMockEl('main', {}, [hiddenTurn, u1, m1]));
+
+  const s1 = h.measureLiveSessionState();
+  assert.equal(s1.userTurns, 1);
+  assert.equal(s1.modelTurns, 1);
+  const expectedTurn1 = 'First prompt about architecture.'.length + 'First reply body.'.length;
+  assert.equal(s1.charCount, expectedTurn1);
+
+  // Promote /app -> /app/chat1 keeping Turn 1 mounted (no wipe)
+  h._ctx.window.location.pathname = '/u/0/app/chat1';
+  const u2 = makeMockEl('user-query', {}, ['Second question on state.']);
+  const m2 = makeMockEl('model-response', {}, ['Second reply initial.']);
+  h._setDocRoot(makeMockEl('main', {}, [u1, m1, u2, m2]));
+  const s2 = h.measureLiveSessionState();
+  assert.equal(s2.userTurns, 2);
+  assert.equal(s2.modelTurns, 2);
+  const expectedTurn2 = 'Second question on state.'.length + 'Second reply initial.'.length;
+  assert.equal(s2.charCount, expectedTurn1 + expectedTurn2);
+
+  // Virtualization drops u1 & m1 off top, keeps u2 & m2 anchored, appends u3 & m3
+  const u3 = makeMockEl('user-query', {}, ['Third prompt.']);
+  const m3 = makeMockEl('model-response', {}, ['Third reply streaming']);
+  h._setDocRoot(makeMockEl('main', {}, [u2, m2, u3, m3]));
+  const s3 = h.measureLiveSessionState();
+  assert.equal(s3.userTurns, 3);
+  assert.equal(s3.modelTurns, 3);
+  const expectedTurn3 = 'Third prompt.'.length + 'Third reply streaming'.length;
+  assert.equal(s3.charCount, expectedTurn1 + expectedTurn2 + expectedTurn3);
+
+  // Stream extra text into m3 (same node reference, updated text)
+  m3.childNodes[0].nodeValue = 'Third reply streaming much longer content now.';
+  const s4 = h.measureLiveSessionState();
+  assert.equal(s4.userTurns, 3);
+  assert.equal(s4.modelTurns, 3);
+  assert.equal(
+    s4.charCount,
+    expectedTurn1 + expectedTurn2 + 'Third prompt.'.length + 'Third reply streaming much longer content now.'.length
+  );
+
+  // Switch to a different conversation route -> resets cleanly
+  h._ctx.window.location.pathname = '/u/0/app/chat2';
+  const otherU = makeMockEl('user-query', {}, ['Brand new chat.']);
+  h._setDocRoot(makeMockEl('main', {}, [otherU]));
+  const s5 = h.measureLiveSessionState();
+  assert.equal(s5.userTurns, 1);
+  assert.equal(s5.modelTurns, 0);
+  assert.equal(s5.charCount, 'Brand new chat.'.length);
 });

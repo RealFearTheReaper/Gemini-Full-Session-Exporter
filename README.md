@@ -5,7 +5,7 @@
 
 # Gemini Full Session Exporter
 
-Save any Google Gemini conversation in full—thinking steps, timelines, steppers, inline term definitions, source chips, attributed photos, follow-up cards, Canvas chips, and file badges—as a clean offline archive. Switch to a fresh tab before long chats lose context using the live turn meter and 1-click Clean-Room Handoff. Runs 100% locally in your browser with zero external dependencies, shipped as both a **Userscript** and a **Chrome Manifest V3 extension** (`v1.7.1`).
+Save any Google Gemini conversation in full—thinking steps, timelines, steppers, inline term definitions, source chips, attributed photos, follow-up cards, Canvas chips, and file badges—as a clean offline archive. Switch to a fresh tab before long chats lose context using the live clean character meter and 1-click Clean-Room Handoff. Runs 100% locally in your browser with zero external dependencies, shipped as both a **Userscript** and a **Chrome Manifest V3 extension** (`v1.7.2`).
 
 ## Install
 
@@ -13,12 +13,12 @@ Save any Google Gemini conversation in full—thinking steps, timelines, stepper
 
 1. Install [Tampermonkey](https://www.tampermonkey.net/) or [Violentmonkey](https://violentmonkey.github.io/).
 2. Open the raw script link for 1-click install and updates:
-   - **[Install Gemini Full Session Exporter (`v1.7.1`)](https://raw.githubusercontent.com/RealFearTheReaper/Gemini-Full-Session-Exporter/main/gemini-full-session-exporter.user.js)**
+   - **[Install Gemini Full Session Exporter (`v1.7.2`)](https://raw.githubusercontent.com/RealFearTheReaper/Gemini-Full-Session-Exporter/main/gemini-full-session-exporter.user.js)**
 3. Open any Google Gemini chat and use the floating toolbar.
 
 ### Option 2: Chrome Manifest V3 Extension (`CleanRoom Session Exporter for Gemini`)
 
-1. Download `dist/cleanroom-session-exporter-mv3-v1.7.1.zip` (unzip it) or use the `dist/chrome-mv3/` folder from this repository.
+1. Download `dist/cleanroom-session-exporter-mv3-v1.7.2.zip` (unzip it) or use the `dist/chrome-mv3/` folder from this repository.
 2. Open `chrome://extensions`, toggle **Developer mode** on (top-right), click **Load unpacked**, and select `dist/chrome-mv3/`.
 3. Pin **CleanRoom Exporter** from the Chrome toolbar puzzle menu for 1-click exports, Privacy Scrub toggling, and optional Hosted Share settings.
 
@@ -30,7 +30,8 @@ Chrome Web Store submission metadata lives in [CHROMEWEBSTORE.md](CHROMEWEBSTORE
 - **Direct PDF Export (Dark or Grayscale Light):** Generates clean, paginated `64ch` PDFs through the browser's print engine. Defaults to dark mode for screens, with a 1-click **Light (Print)** option tuned for black-toner printers.
 - **1-Click Privacy Scrub (`Clean` Toggle):** Redacts emails, phone numbers, local home paths, API tokens/JWTs, IPv4 addresses, and custom words locally across exports and instant handoff snapshots, plus optional stripping of thinking panels and timestamps.
 - **Session Depth Meter & 1-Click Clean-Room Handoff (`Handoff` Pill):**
-  - **Normal (`Handoff · Nt`):** Live turn counter on the floating toolbar and extension popup.
+  - **Normal (`Handoff · Nt · ~X.Xk`):** Live turn and clean character counter (excluding widget styles and footer chrome) on the floating toolbar, tooltip, menu, and extension popup, retaining earlier turns across virtual scrolling.
+  - **Origin-Wide SPA Self-Healing Mount:** Loads across the full Gemini origin so launching from root or sidebar views reveals the toolbar automatically on client-side chat navigation without a manual refresh.
   - **Amber Soft-Nudge (`>= 15` turns or `~60k` chars):** Warns before long sessions compact right before a build or publish step.
   - **Quick Menu (2 Paths):** Insert a structured `[CLEAN-ROOM HANDOFF]` request into Gemini's composer, or snapshot the goal plus latest turn directly into a fresh tab.
   - **Emerald Auto-Detect (`Handoff Ready`):** Detects `[CLEAN-ROOM HANDOFF]` code blocks automatically—1 click opens a fresh Gemini tab (preserving `/u/<N>/` multi-account routing), pre-fills the composer, clears temporary storage once, and cleans the URL.

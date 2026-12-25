@@ -4,41 +4,52 @@
 
   function loadSavedPosition() {
     try {
-      const raw = safeStorageGet(STORAGE_POS_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      if (typeof parsed?.left === 'number' && typeof parsed?.top === 'number' &&
-          Number.isFinite(parsed.left) && Number.isFinite(parsed.top)) {
-        return { left: parsed.left, top: parsed.top };
-      }
+      const parsed = JSON.parse(safeStorageGet(STORAGE_POS_KEY) || 'null');
+      if (Number.isFinite(parsed?.left) && Number.isFinite(parsed?.top)) return { left: parsed.left, top: parsed.top };
     } catch { /* ignore */ }
     return null;
   }
 
-  function savePosition(left, top) {
-    safeStorageSet(STORAGE_POS_KEY, JSON.stringify({ left: Math.round(left), top: Math.round(top) }));
+  function savePosition(left, top) { safeStorageSet(STORAGE_POS_KEY, JSON.stringify({ left: Math.round(left), top: Math.round(top) })); }
+  function clearSavedPosition() { safeStorageRemove(STORAGE_POS_KEY); }
+
+  let mountAbortCtrl = null;
+
+  function isExportableGeminiRoute() {
+    const routeKey = normalizeConversationRouteKey(window.location.pathname);
+    if (/^\/(?:app|chat)(?:\/|$)/i.test(routeKey) || /^\/(?:gem|share)\//i.test(routeKey)) return true;
+    const activeTurns = queryAllDeep(document, 'user-query, model-response, response-container, share-turn-viewer');
+    if (activeTurns.some(isActiveTurnElement)) return true;
+    const composer = findGeminiComposer();
+    if (composer && isActiveTurnElement(composer)) {
+      const r = composer.getBoundingClientRect ? composer.getBoundingClientRect() : null;
+      if (!r || (r.width > 40 && r.height > 12)) return true;
+    }
+    return false;
   }
 
-  function clearSavedPosition() {
-    safeStorageRemove(STORAGE_POS_KEY);
+  function formatHandoffMenuSummary(state) {
+    const charsLabel = formatCompactChars(state.charCount);
+    const turnWord = state.userTurns === 1 ? 'turn' : 'turns';
+    return state.userTurns > 0
+      ? `Current session: ${state.userTurns} ${turnWord} (${charsLabel}). Choose how to launch a clean-room continuation:`
+      : 'Start a fresh Gemini tab with clean context:';
   }
 
   function mountUI() {
-    if (document.getElementById(UI_ID) || !document.body) return;
+    const existing = document.getElementById(UI_ID);
+    if (existing && existing.isConnected) { uiApi?.syncRouteVisibility?.(); return; }
+    if (!document.body) return;
+    if (mountAbortCtrl) mountAbortCtrl.abort();
+    mountAbortCtrl = new AbortController();
+    const { signal } = mountAbortCtrl;
 
     currentPrefs = loadPrefs();
     const prefs = currentPrefs;
 
     const host = document.createElement('div');
     host.id = UI_ID;
-    Object.assign(host.style, {
-      position: 'fixed',
-      right: '12px',
-      bottom: '12px',
-      zIndex: '2147483647',
-      touchAction: 'manipulation',
-      maxWidth: 'calc(100vw - 24px)',
-    });
+    Object.assign(host.style, { position: 'fixed', right: '12px', bottom: '12px', zIndex: '2147483647', touchAction: 'manipulation', maxWidth: 'calc(100vw - 24px)' });
 
     const shadow = host.attachShadow({ mode: 'open' });
     const styleEl = document.createElement('style');
@@ -128,6 +139,7 @@
 
     let collapsed = safeStorageGet(STORAGE_COLLAPSED_KEY) === '1';
     let toolbarHidden = safeStorageGet(STORAGE_HIDDEN_KEY) === '1';
+    let routeEligible = isExportableGeminiRoute();
     let latestHandoffState = { isSharePage: false, userTurns: 0, modelTurns: 0, charCount: 0, detectedHandoff: '' };
     let dragCtrl = { isDragging: () => false };
 
@@ -158,10 +170,7 @@
     function openHandoffMenu() {
       tipCtrl.hide(true, true);
       closePopover(false);
-      const kChars = Math.max(1, Math.round(latestHandoffState.charCount / 1000));
-      hm.hmSummary.textContent = latestHandoffState.userTurns > 0
-        ? `Current session: ${latestHandoffState.userTurns} ${latestHandoffState.userTurns === 1 ? 'turn' : 'turns'} (~${kChars}k chars). Choose how to launch a clean-room continuation:`
-        : 'Start a fresh Gemini tab with clean context:';
+      hm.hmSummary.textContent = formatHandoffMenuSummary(latestHandoffState);
       hm.hmAskBtn.style.display = latestHandoffState.isSharePage ? 'none' : '';
       handoffMenu.classList.add('open');
       handoffMenu.setAttribute('aria-hidden', 'false');
@@ -194,19 +203,30 @@
       handoffBtn.style.display = visible ? '' : 'none';
       if (!visible) return;
       const { userTurns, charCount, detectedHandoff } = latestHandoffState;
-      const kChars = Math.round(charCount / 1000);
+      const turnWord = userTurns === 1 ? 'turn' : 'turns';
+      const fullLabel = formatCompactChars(charCount);
+      const shortLabel = formatCompactChars(charCount, { short: true });
+      const prevLabel = handoffBtn.textContent;
       if (detectedHandoff) {
         handoffBtn.dataset.state = 'ready';
         handoffBtn.textContent = 'Handoff Ready';
         handoffBtn.setAttribute('data-tip', 'Clean-Room Handoff detected! Click once to open a fresh Gemini tab with this handoff pre-filled (and copied).');
       } else if (userTurns >= prefs.handoffTurnThreshold || charCount >= prefs.handoffCharThreshold) {
         handoffBtn.dataset.state = 'warn';
-        handoffBtn.textContent = `Handoff · ${userTurns}t`;
-        handoffBtn.setAttribute('data-tip', `Session depth: ${userTurns} ${userTurns === 1 ? 'turn' : 'turns'} (~${kChars}k chars). Recommended before starting a new build phase to avoid compaction drift.`);
+        handoffBtn.textContent = shortLabel ? `Handoff · ${userTurns}t · ${shortLabel}` : `Handoff · ${userTurns}t`;
+        handoffBtn.setAttribute('data-tip', `Session depth: ${userTurns} ${turnWord} (${fullLabel}). Recommended before starting a new build phase to avoid compaction drift.`);
       } else {
         handoffBtn.dataset.state = 'normal';
-        handoffBtn.textContent = userTurns > 0 ? `Handoff · ${userTurns}t` : 'Handoff';
-        handoffBtn.setAttribute('data-tip', `Clean-Room Handoff (${userTurns} ${userTurns === 1 ? 'turn' : 'turns'}, ~${kChars}k chars): launch a fresh Gemini chat tab with context pre-filled`);
+        handoffBtn.textContent = userTurns > 0 ? `Handoff · ${userTurns}t${shortLabel ? ' · ' + shortLabel : ''}` : 'Handoff';
+        handoffBtn.setAttribute('data-tip', `Clean-Room Handoff (${userTurns} ${turnWord}, ${fullLabel}): launch a fresh Gemini chat tab with context pre-filled`);
+      }
+      if (handoffBtn.textContent !== prevLabel && host.style.left) {
+        requestAnimationFrame(reclampIfPositioned);
+      }
+      if (tipCtrl.getActiveTrigger() === handoffBtn) tipCtrl.refreshActive();
+      if (handoffMenu.classList.contains('open')) {
+        hm.hmSummary.textContent = formatHandoffMenuSummary(latestHandoffState);
+        hm.hmAskBtn.style.display = latestHandoffState.isSharePage ? 'none' : '';
       }
     }
 
@@ -266,6 +286,8 @@
       refreshHandoffMeter();
     });
 
+    handoffBtn.addEventListener('pointerenter', () => refreshHandoffMeter());
+    handoffBtn.addEventListener('focus', () => refreshHandoffMeter());
     handoffBtn.addEventListener('click', () => {
       refreshHandoffMeter();
       if (latestHandoffState.detectedHandoff) {
@@ -303,14 +325,14 @@
       const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
       if (popover.classList.contains('open') && !path.includes(popover) && !path.includes(settingsBtn)) closePopover(false);
       if (handoffMenu.classList.contains('open') && !path.includes(handoffMenu) && !path.includes(handoffBtn)) closeHandoffMenu(false);
-    });
+    }, { signal });
     document.addEventListener('keydown', e => {
       if (e.key === 'Escape') {
         if (tipCtrl.isOpen()) { e.stopPropagation(); tipCtrl.hide(true, true); }
         else if (handoffMenu.classList.contains('open')) { e.stopPropagation(); closeHandoffMenu(true); }
         else if (popover.classList.contains('open')) { e.stopPropagation(); closePopover(true); }
       }
-    });
+    }, { signal });
 
     function clampToViewport(left, top) {
       const rect = host.getBoundingClientRect();
@@ -356,7 +378,8 @@
     }
 
     function applyHiddenState() {
-      if (toolbarHidden) {
+      host.dataset.routeHidden = routeEligible ? 'false' : 'true';
+      if (toolbarHidden || !routeEligible) {
         closePopover(false);
         closeHandoffMenu(false);
         tipCtrl.hide(true, true);
@@ -364,6 +387,14 @@
       } else {
         host.style.display = '';
         requestAnimationFrame(reclampIfPositioned);
+      }
+    }
+
+    function syncRouteVisibility() {
+      const nextEligible = isExportableGeminiRoute();
+      if (nextEligible !== routeEligible || host.dataset.routeHidden !== (nextEligible ? 'false' : 'true')) {
+        routeEligible = nextEligible;
+        applyHiddenState();
       }
     }
 
@@ -404,7 +435,7 @@
     applyHiddenState();
     const savedPos = loadSavedPosition();
     if (savedPos) requestAnimationFrame(() => applySavedPosition(savedPos));
-    window.addEventListener('resize', reclampIfPositioned);
+    window.addEventListener('resize', reclampIfPositioned, { signal });
 
     uiApi = {
       setStatus(msg, isError = false) {
@@ -450,10 +481,13 @@
         syncPrefsUI();
       },
       getState() {
+        syncRouteVisibility();
         refreshHandoffMeter();
         return {
           userTurns: latestHandoffState.userTurns,
           charCount: latestHandoffState.charCount,
+          formattedChars: formatCompactChars(latestHandoffState.charCount),
+          routeEligible,
           handoffReady: Boolean(latestHandoffState.detectedHandoff),
           handoffWarn: latestHandoffState.userTurns >= prefs.handoffTurnThreshold || latestHandoffState.charCount >= prefs.handoffCharThreshold,
           privacyScrub: Boolean(prefs.privacyScrub),
@@ -462,6 +496,7 @@
       },
       resetPosition,
       refreshHandoffMeter,
+      syncRouteVisibility,
     };
   }
 
@@ -488,15 +523,68 @@
   });
 
   let meterDebounceTimer = null;
+  let lastSeenHref = window.location.href;
+  let exporterBooted = false;
+
   function scheduleHandoffMeterRefresh() {
     if (meterDebounceTimer) return;
-    meterDebounceTimer = setTimeout(() => { meterDebounceTimer = null; uiApi?.refreshHandoffMeter?.(); }, 600);
+    meterDebounceTimer = setTimeout(() => { meterDebounceTimer = null; uiApi?.refreshHandoffMeter?.(); }, 350);
   }
 
-  initPrefsFromPlatform().finally(() => {
+  function onSpaUrlCheck(forceRefresh = false) {
+    const changed = window.location.href !== lastSeenHref;
+    if (changed) lastSeenHref = window.location.href;
     mountUI();
-    uiApi?.syncFromStorage?.();
-    tryConsumeIncomingHandoff();
-    const observer = new MutationObserver(() => { mountUI(); scheduleHandoffMeterRefresh(); });
-    observer.observe(document.documentElement, { childList: true, subtree: true });
-  });
+    uiApi?.syncRouteVisibility?.();
+    if (changed || forceRefresh) uiApi?.refreshHandoffMeter?.();
+    if (changed) tryConsumeIncomingHandoff();
+  }
+
+  function patchHistoryForSpa() {
+    if (!window.history || window.history.__gfseHistoryPatched) return;
+    try {
+      Object.defineProperty(window.history, '__gfseHistoryPatched', { value: true, enumerable: false, configurable: true });
+      for (const method of ['pushState', 'replaceState']) {
+        const orig = window.history[method];
+        if (typeof orig !== 'function') continue;
+        window.history[method] = function (...args) {
+          const ret = orig.apply(this, args);
+          queueMicrotask(() => onSpaUrlCheck(true));
+          return ret;
+        };
+      }
+    } catch { /* ignore read-only history */ }
+  }
+
+  function bootExporter() {
+    if (exporterBooted) return;
+    exporterBooted = true;
+    patchHistoryForSpa();
+    mountUI();
+    const observer = new MutationObserver(() => {
+      if (window.location.href !== lastSeenHref) onSpaUrlCheck(true);
+      else { mountUI(); uiApi?.syncRouteVisibility?.(); }
+      scheduleHandoffMeterRefresh();
+    });
+    if (document.documentElement) {
+      observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    }
+    window.addEventListener('popstate', () => onSpaUrlCheck(true));
+    window.addEventListener('hashchange', () => onSpaUrlCheck(true));
+    window.navigation?.addEventListener?.('navigatesuccess', () => onSpaUrlCheck(true));
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') onSpaUrlCheck(true);
+    });
+    setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      onSpaUrlCheck(true);
+    }, 1500);
+    Promise.race([initPrefsFromPlatform(), sleep(1500)]).finally(() => {
+      mountUI();
+      uiApi?.syncFromStorage?.();
+      tryConsumeIncomingHandoff();
+    });
+  }
+
+  if (document.body || document.readyState !== 'loading') bootExporter();
+  else document.addEventListener('DOMContentLoaded', bootExporter, { once: true });

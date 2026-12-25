@@ -29,6 +29,7 @@ import vm from 'node:vm';
 import zlib from 'node:zlib';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { readVersions } from './build.mjs';
 import { crc32, generateIconPng } from './png-icons.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -509,7 +510,7 @@ function buildPopupCssScoped() {
   return css;
 }
 
-function buildSlide1Html(iconDataUrl) {
+function buildSlide1Html(iconDataUrl, version) {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -712,7 +713,7 @@ ${SHARED_FRAME_CSS}
       <div>
         <div class="brand-row">
           <img class="brand-icon" src="${iconDataUrl}" alt="">
-          <span class="eyebrow">CleanRoom Session Exporter for Gemini · v1.7.0</span>
+          <span class="eyebrow">CleanRoom Session Exporter for Gemini · v${version}</span>
         </div>
         <h1>Archive Full Chats Offline &amp; Handoff Without Drift</h1>
         <p class="subhead">Save expanded thinking steps, images, code cards, and Canvas titles locally—or jump into a fresh tab in one click when long chats hit compaction thresholds.</p>
@@ -748,14 +749,14 @@ Immediate Next Action: Run release packaging and verify SHA-256 checksums.</div>
           <div class="toolbar-dock">
             <div class="floating-bar" aria-label="CleanRoom floating export toolbar">
               <span class="tb-grip">⋮⋮</span>
-              <span class="tb-btn clean-on">Clean: ON</span>
+              <span class="tb-btn clean-on">Clean: On</span>
               <span class="tb-btn primary">HTML</span>
               <span class="tb-btn">Share</span>
               <span class="tb-btn">PDF</span>
               <span class="tb-btn">JSON</span>
-              <span class="tb-btn handoff-ready">Handoff Ready ↗</span>
+              <span class="tb-btn handoff-ready">Handoff Ready</span>
               <span class="tb-btn">⚙</span>
-              <span class="tb-btn">▾</span>
+              <span class="tb-btn">×</span>
             </div>
           </div>
         </div>
@@ -785,7 +786,7 @@ Immediate Next Action: Run release packaging and verify SHA-256 checksums.</div>
 </html>`;
 }
 
-function buildSlide2Html(iconDataUrl, popupCss) {
+function buildSlide2Html(iconDataUrl, popupCss, version) {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -922,7 +923,7 @@ ${popupCss}
               <div class="brand-mark"><img src="${iconDataUrl}" alt="" width="24" height="24"></div>
               <div class="brand-copy">
                 <h2 class="brand-title">CleanRoom Exporter</h2>
-                <p class="brand-sub">Gemini Session Archive · v1.7.0</p>
+                <p class="brand-sub">Gemini Session Archive · v${version}</p>
               </div>
             </div>
             <span class="state-pill" data-state="warn">Ready · 18t</span>
@@ -1677,6 +1678,7 @@ async function main() {
     if (args[i] === '--out-dir' && args[i + 1]) outDir = path.resolve(args[++i]);
   }
 
+  const { version } = readVersions();
   const chromeBin = resolveChrome();
   const icon128Buf = generateIconPng(128);
   const iconDataUrl = `data:image/png;base64,${icon128Buf.toString('base64')}`;
@@ -1697,8 +1699,8 @@ async function main() {
   }, archiveMod.DEFAULT_PREFS);
 
   const specs = [
-    { slug: 'slide1', file: 'cws-01-toolbar-and-handoff-1280x800.png', width: 1280, height: 800, html: buildSlide1Html(iconDataUrl) },
-    { slug: 'slide2', file: 'cws-02-mv3-popup-and-privacy-scrub-1280x800.png', width: 1280, height: 800, html: buildSlide2Html(iconDataUrl, popupCss) },
+    { slug: 'slide1', file: 'cws-01-toolbar-and-handoff-1280x800.png', width: 1280, height: 800, html: buildSlide1Html(iconDataUrl, version) },
+    { slug: 'slide2', file: 'cws-02-mv3-popup-and-privacy-scrub-1280x800.png', width: 1280, height: 800, html: buildSlide2Html(iconDataUrl, popupCss, version) },
     { slug: 'slide3', file: 'cws-03-offline-html-archive-and-print-1280x800.png', width: 1280, height: 800, html: buildSlide3Html(iconDataUrl, archiveSample) },
     { slug: 'slide4', file: 'cws-04-ephemeral-hosted-share-1280x800.png', width: 1280, height: 800, html: buildSlide4Html(iconDataUrl, popupCss) },
     { slug: 'promo_small', file: 'cws-promo-small-440x280.png', width: 440, height: 280, html: buildSmallPromoHtml(iconDataUrl) },

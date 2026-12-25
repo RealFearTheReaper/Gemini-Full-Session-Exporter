@@ -167,6 +167,36 @@ function buildGeminiHostHtml(useMv3Content = false) {
 </html>`;
 }
 
+function buildGeminiScheduledHtml(useMv3Content = false) {
+  const scriptSrc = useMv3Content ? '/content.js' : '/userscript.js';
+  const mockChrome = useMv3Content ? `<script>
+    const __store = {};
+    window.chrome = {
+      runtime: { id: 'mock-ext', sendMessage: async () => ({ ok: true, granted: true }), onMessage: { addListener() {} } },
+      storage: { local: { get: async k => { if (Array.isArray(k)) return Object.fromEntries(k.map(x => [x, __store[x]])); return { [k]: __store[k] }; }, set: async o => Object.assign(__store, o), remove: async k => { delete __store[k]; } }, onChanged: { addListener() {}, removeListener() {} } },
+    };
+  </script>` : '';
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Scheduled Actions - Google Gemini</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #131314; color: #e3e3e3; padding: 16px 16px 120px; overflow-x: hidden; }
+  user-query, model-response { display: block; max-width: 760px; margin: 0 auto 14px; padding: 12px 16px; border-radius: 12px; background: #1e1f20; overflow-wrap: anywhere; }
+  user-query { background: #263142; }
+</style>
+</head>
+<body>
+  <main id="chat"><h1>Scheduled Actions</h1><p>No active conversation yet.</p></main>
+  ${mockChrome}
+  <script src="${scriptSrc}"></script>
+</body>
+</html>`;
+}
+
 function buildPopupHarnessHtml() {
   const rawHtml = fs.readFileSync(path.join(MV3_DIR, 'popup.html'), 'utf8');
   const mockChrome = `<script>
@@ -178,7 +208,7 @@ function buildPopupHarnessHtml() {
         query: async () => [{ id: 42, active: true }],
         sendMessage: async (tabId, msg) => {
           window.__popupCalls.push({ tabId, msg });
-          if (msg.type === 'GFSE_PING') return { ok: true, active: true, userTurns: 18, handoffWarn: true, handoffReady: false };
+          if (msg.type === 'GFSE_PING') return { ok: true, active: true, userTurns: 18, charCount: 54300, formattedChars: '~54.3k chars', routeEligible: true, handoffWarn: true, handoffReady: false };
           return { ok: true };
         },
         create: async () => ({}),
@@ -211,6 +241,12 @@ function startFixtureServer(archiveHtml) {
     } else if (urlPath === '/app-mv3') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(buildGeminiHostHtml(true));
+    } else if (urlPath === '/scheduled') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(buildGeminiScheduledHtml(false));
+    } else if (urlPath === '/scheduled-mv3') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(buildGeminiScheduledHtml(true));
     } else if (urlPath === '/userscript.js') {
       res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
       res.end(userscript);
@@ -496,18 +532,138 @@ async function runAudit(outDir) {
     const mv3Mounted = await cdp.evalExpr(`Boolean(document.getElementById('vm-gemini-full-export-bar')?.shadowRoot?.querySelector('.bar'))`);
     assertOk(mv3Mounted, 'MV3 content.js did not mount Shadow DOM toolbar');
 
+    // --- 3B. SPA Route Visibility & Live Clean Meter (Userscript + MV3) ---
+    async function verifySpaAndLiveMeter(routePath, label, captureMobileShot) {
+      await setViewport(cdp, 1280, 900, false);
+      await navigate(cdp, `${baseUrl}${routePath}`);
+      const initial = await cdp.evalExpr(`(() => {
+        const host = document.getElementById('vm-gemini-full-export-bar');
+        if (!host) return null;
+        return { routeHidden: host.dataset.routeHidden, display: getComputedStyle(host).display };
+      })()`);
+      assertOk(initial && initial.routeHidden === 'true' && initial.display === 'none', `${label}: expected hidden toolbar on ${routePath}, got ${JSON.stringify(initial)}`);
+
+      await cdp.evalExpr(`(() => {
+        history.pushState({}, '', '/app/live123');
+        const main = document.getElementById('chat');
+        const cssBloat = '.widget-bloat{color:transparent;}'.repeat(140);
+        main.innerHTML =
+          '<user-query><div class="query-text"><p>Summarize the clean character meter requirements clearly.</p></div></user-query>' +
+          '<model-response>' +
+          '<style>' + cssBloat + '</style>' +
+          '<message-content><div class="markdown"><p id="live-prose">The meter strips inline widget styles and footer chrome so short answers never inflate into thousands of characters.</p></div></message-content>' +
+          '<div class="response-footer">Good response Bad response Share Copy More options</div>' +
+          '</model-response>';
+      })()`);
+
+      let liveState = null;
+      const deadline = Date.now() + 1800;
+      while (Date.now() < deadline) {
+        liveState = await cdp.evalExpr(`(() => {
+          const host = document.getElementById('vm-gemini-full-export-bar');
+          const sr = host?.shadowRoot;
+          const btn = sr?.querySelector('.btn-handoff');
+          return {
+            routeHidden: host?.dataset.routeHidden,
+            display: host ? getComputedStyle(host).display : '',
+            pill: btn?.textContent || '',
+          };
+        })()`);
+        if (liveState.routeHidden === 'false' && liveState.display !== 'none' && liveState.pill.includes('1t') && /c$/.test(liveState.pill)) break;
+        await cdp.evalExpr(`new Promise(r => setTimeout(r, 80))`);
+      }
+      assertOk(liveState.routeHidden === 'false' && liveState.display !== 'none', `${label}: toolbar did not reveal after SPA pushState: ${JSON.stringify(liveState)}`);
+      assertOk(liveState.pill.includes('1t') && /\d+c$/.test(liveState.pill), `${label}: expected clean <500c pill without CSS bloat, got "${liveState.pill}"`);
+
+      // Hover handoff pill and verify live tooltip updates in place while open
+      await cdp.hoverAt(0, 0);
+      await cdp.evalExpr(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+      const hRect = await cdp.evalExpr(`(() => {
+        const sr = document.getElementById('vm-gemini-full-export-bar').shadowRoot;
+        const el = sr.querySelector('.btn-handoff');
+        const r = el.getBoundingClientRect();
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        const hit = sr.elementFromPoint(cx, cy);
+        return { x: cx, y: cy, hitCls: hit?.className || '', dataTip: el.getAttribute('data-tip') || '' };
+      })()`);
+      await cdp.hoverAt(hRect.x, hRect.y);
+      await cdp.evalExpr(`new Promise(r => setTimeout(r, 450))`);
+      const tipBefore = await cdp.evalExpr(`(() => {
+        const sr = document.getElementById('vm-gemini-full-export-bar').shadowRoot;
+        const tip = sr.querySelector('.tip');
+        return { open: tip.classList.contains('open'), text: tip.textContent, aria: tip.getAttribute('aria-hidden') };
+      })()`);
+      assertOk(tipBefore.open && tipBefore.text.includes('1 turn') && /\b\d+ chars\b/.test(tipBefore.text), `${label}: handoff tooltip missing live clean count: ${JSON.stringify({ tipBefore, hRect })}`);
+
+      await cdp.evalExpr(`(() => {
+        const p = document.getElementById('live-prose');
+        p.textContent += ' ' + 'Streaming output token '.repeat(50);
+      })()`);
+
+      let afterStream = null;
+      const streamDeadline = Date.now() + 1800;
+      while (Date.now() < streamDeadline) {
+        afterStream = await cdp.evalExpr(`(() => {
+          const sr = document.getElementById('vm-gemini-full-export-bar').shadowRoot;
+          return {
+            pill: sr.querySelector('.btn-handoff')?.textContent || '',
+            tipOpen: sr.querySelector('.tip')?.classList.contains('open'),
+            tipText: sr.querySelector('.tip')?.textContent || '',
+          };
+        })()`);
+        if (afterStream.pill.includes('~1.3k') && afterStream.tipText.includes('~1.3k chars')) break;
+        await cdp.evalExpr(`new Promise(r => setTimeout(r, 80))`);
+      }
+      assertOk(afterStream.tipOpen && afterStream.pill.includes('~1.3k') && afterStream.tipText.includes('~1.3k chars'), `${label}: expected in-place ~1.3k update on pill and open tooltip, got ${JSON.stringify(afterStream)}`);
+      await cdp.pressKey('Escape');
+
+      if (captureMobileShot) {
+        await setViewport(cdp, 390, 844, true);
+        await cdp.hoverAt(0, 0);
+        const mobLive = await cdp.evalExpr(`(() => {
+          const host = document.getElementById('vm-gemini-full-export-bar');
+          const sr = host.shadowRoot;
+          const bar = sr.querySelector('.bar');
+          const barRect = bar.getBoundingClientRect();
+          const btns = Array.from(bar.querySelectorAll('button')).filter(b => b.offsetParent !== null);
+          const undersized = [];
+          for (const b of btns) {
+            const r = b.getBoundingClientRect();
+            if (r.width < 43.5 || r.height < 43.5) undersized.push(b.textContent + ':' + Math.round(r.width) + 'x' + Math.round(r.height));
+          }
+          return {
+            coarse: window.matchMedia('(pointer: coarse)').matches,
+            overflowX: document.documentElement.scrollWidth - window.innerWidth,
+            barRightClip: barRect.right - window.innerWidth,
+            undersized,
+          };
+        })()`);
+        assertOk(mobLive.overflowX <= 0, `${label}: mobile live-meter overflow ${mobLive.overflowX}px`);
+        assertOk(mobLive.barRightClip <= 1, `${label}: mobile live-meter clipped right edge by ${mobLive.barRightClip}px`);
+        assertOk(!mobLive.coarse || mobLive.undersized.length === 0, `${label}: mobile live-meter buttons < 44x44: ${mobLive.undersized.join(', ')}`);
+        await saveShot(cdp, outDir, 'toolbar_390x844_live_meter');
+        await setViewport(cdp, 1280, 900, false);
+      }
+    }
+
+    await verifySpaAndLiveMeter('/scheduled', 'Userscript SPA', true);
+    await verifySpaAndLiveMeter('/scheduled-mv3', 'MV3 SPA', false);
+
     // --- 4. MV3 Popup (1280x900 + 390x844) ---
     await navigate(cdp, `${baseUrl}/popup.html`);
     const popupCheck = await cdp.evalExpr(`(() => {
       const nativeTitles = document.querySelectorAll('[title]').length;
       const pill = document.getElementById('tabStatePill').textContent;
+      const pillTip = document.getElementById('tabStatePill').getAttribute('data-tip') || '';
       const tipPE = getComputedStyle(document.getElementById('popup-tooltip')).pointerEvents;
       const htmlBtn = document.getElementById('btnExportHtml');
       const r = htmlBtn.getBoundingClientRect();
-      return { nativeTitles, pill, tipPE, primaryVisible: r.bottom <= window.innerHeight && r.width >= 24, overflowX: document.documentElement.scrollWidth - window.innerWidth };
+      return { nativeTitles, pill, pillTip, tipPE, primaryVisible: r.bottom <= window.innerHeight && r.width >= 24, overflowX: document.documentElement.scrollWidth - window.innerWidth };
     })()`);
     assertOk(popupCheck.nativeTitles === 0, 'popup has native title= attributes');
     assertOk(popupCheck.pill.includes('18t'), `unexpected popup state pill: ${popupCheck.pill}`);
+    assertOk(popupCheck.pillTip.includes('~54.3k chars'), `unexpected popup state pill tooltip: ${popupCheck.pillTip}`);
     assertOk(popupCheck.tipPE === 'none', 'closed popup tooltip must be pointer-events: none');
     assertOk(popupCheck.primaryVisible, 'popup primary action not visible above fold');
     await saveShot(cdp, outDir, 'popup_1280x900_default');

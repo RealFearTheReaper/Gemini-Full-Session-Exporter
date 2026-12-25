@@ -257,16 +257,171 @@
     return true;
   }
 
+  let nextTurnUid = 1;
+  const turnUidMap = new WeakMap();
+  const turnCleanLenCache = new WeakMap();
+  let ledgerState = { routeKey: '', entries: [] };
+  let consumingHandoff = false;
+
+  function resetLiveSessionLedger() {
+    ledgerState = { routeKey: '', entries: [] };
+  }
+
+  function formatCompactChars(charCount, { short = false } = {}) {
+    const n = Math.max(0, Math.round(Number(charCount) || 0));
+    if (n <= 0) return short ? '' : '0 chars';
+    if (n < 1000) return short ? `${n}c` : `${n} chars`;
+    if (n < 99950) {
+      const k = (n / 1000).toFixed(1).replace(/\.0$/, '');
+      return short ? `~${k}k` : `~${k}k chars`;
+    }
+    const wholeK = Math.round(n / 1000);
+    return short ? `~${wholeK}k` : `~${wholeK}k chars`;
+  }
+
+  function normalizeConversationRouteKey(pathname = window.location.pathname) {
+    return String(pathname || '')
+      .replace(/^\/u\/\d+(?=\/|$)/, '')
+      .replace(/\/+$/, '') || '/';
+  }
+
+  function isActiveTurnElement(el) {
+    if (!el) return false;
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      if ((cur.hasAttribute && cur.hasAttribute('hidden')) || (cur.getAttribute && cur.getAttribute('aria-hidden') === 'true')) {
+        return false;
+      }
+      if (typeof getComputedStyle === 'function') {
+        try {
+          if (getComputedStyle(cur)?.display === 'none') return false;
+        } catch { /* ignore detached or mock nodes */ }
+      }
+      cur = cur.parentElement || (cur.parentNode && cur.parentNode.host) || null;
+    }
+    return true;
+  }
+
+  function getTurnUid(el) {
+    let uid = turnUidMap.get(el);
+    if (!uid) {
+      uid = nextTurnUid++;
+      turnUidMap.set(el, uid);
+    }
+    return uid;
+  }
+
+  function measureTurnEntry(el, role, forceFresh) {
+    const uid = getTurnUid(el);
+    const rawLen = (el.textContent || '').length;
+    if (!forceFresh && !el.shadowRoot) {
+      const cached = turnCleanLenCache.get(el);
+      if (cached && cached.rawLen === rawLen) {
+        return { uid, role, sig: cached.sig, chars: cached.cleanLen };
+      }
+    }
+    const txt = extractCleanUiText(el, { skipActionChrome: true });
+    const sig = `${role}:${txt.slice(0, 120)}`;
+    const cleanLen = txt.length;
+    turnCleanLenCache.set(el, { rawLen, cleanLen, sig });
+    return { uid, role, sig, chars: cleanLen };
+  }
+
   function measureLiveSessionState() {
     const isSharePage = /\/share\//.test(window.location.pathname);
-    const userNodes = filterOutNested(queryAllDeep(document, 'user-query'));
-    const modelNodes = filterOutNested(queryAllDeep(document, 'model-response, response-container'));
+    const routeKey = normalizeConversationRouteKey(window.location.pathname);
+    const mountedNodes = filterOutNested(
+      queryAllDeep(document, 'user-query, model-response, response-container')
+    ).filter(isActiveTurnElement);
+    const mounted = mountedNodes.map((el, idx) => {
+      const role = el.tagName.toLowerCase() === 'user-query' ? 'user' : 'model';
+      const forceFresh = idx >= mountedNodes.length - 2 || Boolean(el.shadowRoot);
+      return measureTurnEntry(el, role, forceFresh);
+    });
+
+    if (routeKey !== ledgerState.routeKey) {
+      const promotedFromNewChat =
+        ledgerState.routeKey === '/app' &&
+        routeKey.startsWith('/app/') &&
+        mounted.length > 0 &&
+        ledgerState.entries.length > 0 &&
+        mounted[0].uid === ledgerState.entries[0].uid;
+      if (promotedFromNewChat) {
+        ledgerState.routeKey = routeKey;
+      } else {
+        ledgerState = { routeKey, entries: [] };
+      }
+    }
+    if (routeKey === '/app' && mounted.length === 0) {
+      ledgerState.entries = [];
+    }
+
+    if (mounted.length > 0) {
+      const entries = ledgerState.entries;
+      if (entries.length === 0) {
+        ledgerState.entries = mounted.slice();
+      } else {
+        let offset = null;
+        for (let i = 0; i < mounted.length && offset === null; i++) {
+          const uid = mounted[i].uid;
+          for (let k = 0; k < entries.length; k++) {
+            if (entries[k].uid === uid) {
+              offset = k - i;
+              break;
+            }
+          }
+        }
+        if (offset === null && mounted[0].chars > 0) {
+          for (let k = 0; k < entries.length; k++) {
+            if (entries[k].sig !== mounted[0].sig) continue;
+            if (mounted.length > 1 && entries[k + 1]?.sig !== mounted[1].sig) continue;
+            offset = k;
+            break;
+          }
+        }
+
+        if (offset !== null && offset >= 0) {
+          for (let j = 0; j < mounted.length; j++) {
+            entries[offset + j] = mounted[j];
+          }
+          const scroller = typeof findChatScroller === 'function' ? findChatScroller() : null;
+          const hasMetrics = Boolean(
+            scroller &&
+            Number.isFinite(scroller.scrollHeight) &&
+            Number.isFinite(scroller.scrollTop) &&
+            Number.isFinite(scroller.clientHeight)
+          );
+          const nearBottom = !hasMetrics || (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight) < 160;
+          if (nearBottom && offset + mounted.length < entries.length) {
+            entries.length = offset + mounted.length;
+          }
+        } else if (offset !== null && offset < 0) {
+          const prefix = mounted.slice(0, -offset);
+          const combined = prefix.concat(entries);
+          for (let j = -offset; j < mounted.length; j++) {
+            combined[j] = mounted[j];
+          }
+          ledgerState.entries = combined;
+        } else {
+          ledgerState.entries = mounted.slice();
+        }
+      }
+    }
+
+    let userTurns = 0;
+    let modelTurns = 0;
     let charCount = 0;
-    for (const n of userNodes) charCount += (n.textContent || '').length;
-    for (const n of modelNodes) charCount += (n.textContent || '').length;
+    for (const entry of ledgerState.entries) {
+      if (entry.role === 'user') userTurns++;
+      else modelTurns++;
+      charCount += entry.chars;
+    }
 
     let detectedHandoff = '';
-    const recentModels = modelNodes.slice(-2).reverse();
+    const recentModels = mountedNodes
+      .filter(el => el.tagName.toLowerCase() !== 'user-query')
+      .slice(-2)
+      .reverse();
     for (const mNode of recentModels) {
       const codeBlocks = queryAllDeep(mNode, 'pre code, pre, code-block');
       for (const cb of codeBlocks) {
@@ -281,8 +436,8 @@
 
     return {
       isSharePage,
-      userTurns: userNodes.length,
-      modelTurns: modelNodes.length,
+      userTurns,
+      modelTurns,
       charCount,
       detectedHandoff,
     };
@@ -300,8 +455,8 @@
         .replace(/^\s*Gemini\s*[-|–—]?\s*/i, '')
         .trim() || 'Gemini Session'
     );
-    const userNodes = filterOutNested(queryAllDeep(document, 'user-query'));
-    const modelNodes = filterOutNested(queryAllDeep(document, 'model-response, response-container'));
+    const userNodes = filterOutNested(queryAllDeep(document, 'user-query')).filter(isActiveTurnElement);
+    const modelNodes = filterOutNested(queryAllDeep(document, 'model-response, response-container')).filter(isActiveTurnElement);
 
     const grabText = (node, maxLen) => {
       if (!node) return '';
@@ -356,51 +511,61 @@
   }
 
   async function tryConsumeIncomingHandoff() {
-    if (!window.location.search.includes('vm_handoff=1')) return;
-    let pending = readPendingHandoff();
-    if (!pending) {
-      const fromAsync = await PlatformAdapter.getPref(PENDING_HANDOFF_KEY, null);
-      if (fromAsync) {
-        try {
-          const parsed = typeof fromAsync === 'string' ? JSON.parse(fromAsync) : fromAsync;
-          if (parsed && typeof parsed.prompt === 'string' && parsed.prompt.trim() &&
-              typeof parsed.createdAt === 'number' && (Date.now() - parsed.createdAt) <= HANDOFF_TTL_MS) {
-            pending = parsed;
-          } else {
+    if (consumingHandoff || !window.location.search.includes('vm_handoff=1')) return;
+    consumingHandoff = true;
+    try {
+      let pending = readPendingHandoff();
+      if (!pending) {
+        const fromAsync = await PlatformAdapter.getPref(PENDING_HANDOFF_KEY, null);
+        if (fromAsync) {
+          try {
+            const parsed = typeof fromAsync === 'string' ? JSON.parse(fromAsync) : fromAsync;
+            if (parsed && typeof parsed.prompt === 'string' && parsed.prompt.trim() &&
+                typeof parsed.createdAt === 'number' && (Date.now() - parsed.createdAt) <= HANDOFF_TTL_MS) {
+              pending = parsed;
+            } else {
+              clearPendingHandoff();
+            }
+          } catch {
             clearPendingHandoff();
           }
-        } catch {
-          clearPendingHandoff();
         }
       }
-    }
-    try {
-      const cleanUrl = new URL(window.location.href);
-      cleanUrl.searchParams.delete('vm_handoff');
-      window.history.replaceState(null, '', cleanUrl.toString());
-    } catch { /* ignore */ }
+      try {
+        const cleanUrl = new URL(window.location.href);
+        cleanUrl.searchParams.delete('vm_handoff');
+        window.history.replaceState(null, '', cleanUrl.toString());
+      } catch { /* ignore */ }
 
-    if (!pending) return;
+      if (!pending) {
+        consumingHandoff = false;
+        return;
+      }
 
-    let attempts = 0;
-    const maxAttempts = 55;
-    const timer = setInterval(() => {
-      attempts++;
-      const composer = findGeminiComposer();
-      if (composer) {
-        clearInterval(timer);
-        clearPendingHandoff();
-        const ok = populateGeminiComposer(composer, pending.prompt);
-        if (ok) {
-          uiApi?.setStatus('Handoff pre-filled - press Enter');
-          setTimeout(() => { if (!isExporting) uiApi?.setStatus(''); }, 6000);
-        } else {
+      let attempts = 0;
+      const maxAttempts = 55;
+      const timer = setInterval(() => {
+        attempts++;
+        const composer = findGeminiComposer();
+        if (composer) {
+          clearInterval(timer);
+          consumingHandoff = false;
+          clearPendingHandoff();
+          const ok = populateGeminiComposer(composer, pending.prompt);
+          if (ok) {
+            uiApi?.setStatus('Handoff pre-filled - press Enter');
+            setTimeout(() => { if (!isExporting) uiApi?.setStatus(''); }, 6000);
+          } else {
+            uiApi?.setStatus('Handoff copied - press Ctrl+V', false);
+          }
+        } else if (attempts >= maxAttempts) {
+          clearInterval(timer);
+          consumingHandoff = false;
+          clearPendingHandoff();
           uiApi?.setStatus('Handoff copied - press Ctrl+V', false);
         }
-      } else if (attempts >= maxAttempts) {
-        clearInterval(timer);
-        clearPendingHandoff();
-        uiApi?.setStatus('Handoff copied - press Ctrl+V', false);
-      }
-    }, 150);
+      }, 150);
+    } catch {
+      consumingHandoff = false;
+    }
   }

@@ -54,9 +54,11 @@
           ? popover
           : (handoffMenu.classList.contains('open') ? handoffMenu : null);
         if (curOpenPanel && !curOpenPanel.contains(trigger)) return;
+        const latestText = trigger.getAttribute('data-tip');
+        if (!latestText) return;
         if (activeTipTrigger && activeTipTrigger !== trigger) activeTipTrigger.removeAttribute('aria-describedby');
         activeTipTrigger = trigger;
-        tipEl.textContent = text;
+        tipEl.textContent = latestText;
         tipEl.dataset.instant = instant ? 'true' : 'false';
         tipEl.setAttribute('aria-hidden', 'false');
         tipEl.classList.add('open');
@@ -65,6 +67,14 @@
       };
       if (instant) openNow();
       else tipTimer = setTimeout(openNow, 260);
+    }
+
+    function refreshActive() {
+      if (!tipEl.classList.contains('open') || !activeTipTrigger) return;
+      const nextText = activeTipTrigger.getAttribute('data-tip');
+      if (!nextText) { hide(true); return; }
+      if (tipEl.textContent !== nextText) tipEl.textContent = nextText;
+      position(activeTipTrigger);
     }
 
     shadow.addEventListener('pointerover', e => {
@@ -84,7 +94,13 @@
     });
     shadow.addEventListener('focusout', () => hide(true));
 
-    return { show, hide, isOpen: () => tipEl.classList.contains('open') };
+    return {
+      show,
+      hide,
+      isOpen: () => tipEl.classList.contains('open'),
+      getActiveTrigger: () => activeTipTrigger,
+      refreshActive,
+    };
   }
 
   function attachBarDragController({ host, bar, dragHandle, clampToViewport, applySavedPosition, resetPosition, onDragStart }) {

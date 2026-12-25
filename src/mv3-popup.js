@@ -130,10 +130,17 @@
         const turns = Number(resp.userTurns || 0);
         const warn = Boolean(resp.handoffWarn);
         const ready = Boolean(resp.handoffReady);
+        const charsLabel = resp.formattedChars || (Math.round((resp.charCount || 0) / 1000) + 'k chars');
         tabStatePill.dataset.state = ready ? 'active' : (warn ? 'warn' : 'active');
         tabStatePill.textContent = ready
           ? 'Handoff Ready'
           : (turns > 0 ? `Ready · ${turns}t` : 'Gemini Ready');
+        tabStatePill.setAttribute(
+          'data-tip',
+          turns > 0
+            ? `Active Gemini session: ${turns} ${turns === 1 ? 'turn' : 'turns'} (${charsLabel})`
+            : 'Active Gemini tab ready to export'
+        );
         openGeminiBanner.classList.remove('visible');
         setActionsEnabled(true);
         return;
@@ -143,6 +150,7 @@
     }
     tabStatePill.dataset.state = 'inactive';
     tabStatePill.textContent = 'Not Gemini';
+    tabStatePill.setAttribute('data-tip', 'Shows whether the active tab is a supported Gemini chat page');
     openGeminiBanner.classList.add('visible');
     setActionsEnabled(false);
   }

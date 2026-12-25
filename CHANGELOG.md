@@ -2,6 +2,19 @@
 
 All notable changes to this project are documented in this file.
 
+## [v1.7.2] - 2026-12-24
+
+### Added
+- Origin-wide Gemini matching (`https://gemini.google.com/*`) in both the userscript header and MV3 `content_scripts` so starting on root `/`, `/u/0/`, or sidebar pages never requires a manual browser refresh before navigating into a chat (MV3 `permissions` remain `["storage"]` only).
+- SPA route visibility gating with eager mount, `AbortController` listener cleanup on remounts, `history.pushState`/`replaceState`, `popstate`, `hashchange`, `navigation.navigatesuccess`, and a 1.5s visible-tab self-healing watchdog.
+- Compact character formatting (`formatCompactChars`: exact under `1,000`, 1-decimal `~X.Xk` through `99.9k`, integer `~Xk` above) plus a `WeakMap`-cached contiguous-window virtual-scroll ledger so `infinite-scroller` virtualization never drops earlier turns from live counts.
+- `skipActionChrome` option on `extractCleanUiText` so live session measurement strips inline `<style>`, `<script>`, `<template>`, icon ligatures, hidden labels, and action-footer chrome while preserving prose, code, and inline `<Expansion>` terms.
+
+### Fixed
+- Fixed inflated character counts on the `Handoff` pill, hover tooltip, and Handoff menu caused by raw `textContent` including embedded widget CSS and action chrome.
+- Fixed stale `Handoff` tooltips and open menus by refreshing on `pointerenter`/`focus`, observing `characterData` mutations with a 350ms throttle, and updating active tooltips and open Handoff summaries in place.
+- Updated the MV3 popup status pill tooltip to report live turn and compact character counts.
+
 ## [v1.7.1] - 2026-12-22
 
 ### Added
