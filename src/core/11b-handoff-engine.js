@@ -1,5 +1,5 @@
   // =========================================================================
-  // 11. Export Orchestrator, Hosted Share Client & Clean-Room Handoff Engine
+  // 11B. Clean-Room Handoff Engine & Virtual-Scroll Session Ledger
   // =========================================================================
 
   const HANDOFF_REQUEST_PROMPT = [
@@ -11,159 +11,6 @@
     '4. Governing Skills & Rules to Load on Turn 1',
     '5. Immediate Next Action',
   ].join('\n');
-
-  function buildFilenameStem(title, prefs) {
-    const safe = (title || 'gemini-session')
-      .replace(/[<>:"/\\|?*\x00-\x1F]/g, '')
-      .replace(/\s+/g, '_')
-      .slice(0, 56) || 'gemini-session';
-
-    const now = new Date();
-    const pad = n => String(n).padStart(2, '0');
-    const datePart = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-    const timePart = `${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}`;
-
-    if (prefs.privacyScrub) {
-      return prefs.scrubTimestamps
-        ? `${safe}_Clean_${datePart}`
-        : `${safe}_Clean_${datePart}_${timePart}`;
-    }
-    return `${safe}_FullSession_${datePart}_${timePart}`;
-  }
-
-  function downloadBlob(content, filename, mime) {
-    const blob = new Blob([content], { type: `${mime};charset=utf-8` });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.style.display = 'none';
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(() => {
-      a.remove();
-      URL.revokeObjectURL(url);
-    }, 1500);
-  }
-
-  async function uploadHtmlShare(htmlContent, endpoint, token, ttlDays = 7, licenseKey = '') {
-    const req = buildShareRequestConfig(endpoint, token, licenseKey, ttlDays);
-    if (!req.originPattern) {
-      throw new Error('Share endpoint must be a valid https:// URL.');
-    }
-    return PlatformAdapter.postSharePayload({
-      url: req.url,
-      originPattern: req.originPattern,
-      headers: req.headers,
-      htmlContent,
-    });
-  }
-
-  async function runExport(format) {
-    if (isExporting) return;
-    if (format === 'share') {
-      const cfg = loadShareConfig();
-      if (!cfg.endpoint || (!cfg.token && !cfg.licenseKey)) {
-        uiApi?.openShareSettings?.();
-        uiApi?.setStatus('Set Share Endpoint & Token/Key in Settings', true);
-        return;
-      }
-    }
-    isExporting = true;
-    const prefs = loadPrefs();
-    uiApi?.setBusy(true, format);
-    uiApi?.clearFallbackAction();
-
-    const setStatus = (msg, isError = false) => {
-      uiApi?.setStatus(msg, isError);
-    };
-
-    let clickedThoughtToggles = [];
-    try {
-      await loadFullHistory(setStatus);
-      if (!(prefs.privacyScrub && prefs.scrubThinking)) {
-        clickedThoughtToggles = await expandAllThoughts(setStatus);
-      }
-      const expansionDefs = await harvestInlineExpansions(setStatus);
-      let session = await extractSessionData(setStatus, expansionDefs);
-
-      if (!session.turns.length) {
-        setStatus('No conversation turns found on this page', true);
-        return;
-      }
-
-      let redactionCount = 0;
-      if (prefs.privacyScrub) {
-        setStatus('Scrubbing private data…');
-        const res = applyPrivacyScrub(session, prefs);
-        session = res.session;
-        redactionCount = res.redactionCount;
-      }
-
-      const stem = buildFilenameStem(session.title, prefs);
-      const s = session.stats;
-      const scrubSuffix = prefs.privacyScrub
-        ? ` · ${redactionCount} redacted${s.embeddedImages ? ' (check imgs)' : ''}`
-        : '';
-
-      if (format === 'json') {
-        setStatus('Building JSON…');
-        const json = JSON.stringify(session, null, 2);
-        downloadBlob(json, `${stem}.json`, 'application/json');
-        setStatus(`Saved ${prefs.privacyScrub ? 'Clean ' : ''}JSON (${s.userTurns}U · ${s.modelTurns}G${scrubSuffix})`);
-      } else if (format === 'pdf') {
-        setStatus(`Preparing ${prefs.pdfTheme === 'light' ? 'Light' : 'Dark'} PDF…`);
-        const ok = await exportAsPdf(session, stem, prefs, setStatus, (label, onClick) => {
-          uiApi?.showFallbackAction(label, onClick);
-        });
-        if (ok) {
-          setStatus(`${prefs.privacyScrub ? 'Clean ' : ''}PDF ready (${s.userTurns}U · ${s.modelTurns}G${scrubSuffix})`);
-        }
-      } else if (format === 'share') {
-        setStatus('Building HTML archive…');
-        const html = buildStandaloneHtml(session, prefs);
-        const cfg = loadShareConfig();
-        const ttlLabel = cfg.ttlDays === 0 ? 'Never' : `${cfg.ttlDays}d`;
-        setStatus(`Uploading share link (${ttlLabel})…`);
-        const res = await uploadHtmlShare(html, cfg.endpoint, cfg.token, cfg.ttlDays, cfg.licenseKey);
-        let safeShareUrl = '';
-        try {
-          const parsedShare = new URL(String(res?.url || ''));
-          if (parsedShare.protocol === 'https:' || parsedShare.protocol === 'http:') safeShareUrl = parsedShare.toString();
-        } catch { /* invalid URL */ }
-        if (!safeShareUrl) throw new Error('Share endpoint returned an invalid URL scheme.');
-        const copied = await copyTextToClipboard(safeShareUrl);
-        setStatus(`${copied ? 'Link copied' : 'Link ready'} (${ttlLabel}) · ${s.userTurns}U · ${s.modelTurns}G${scrubSuffix}`);
-        uiApi?.showFallbackAction('Open Link', () => {
-          window.open(safeShareUrl, '_blank', 'noopener,noreferrer');
-        }, 'Open your hosted HTML share link in a new tab');
-      } else {
-        setStatus('Building HTML archive…');
-        const html = buildStandaloneHtml(session, prefs);
-        downloadBlob(html, `${stem}.html`, 'text/html');
-        setStatus(`Saved ${prefs.privacyScrub ? 'Clean ' : ''}HTML (${s.userTurns}U · ${s.modelTurns}G${scrubSuffix})`);
-      }
-
-      setTimeout(() => {
-        if (!isExporting) setStatus('');
-      }, 6000);
-    } catch (err) {
-      console.error('[Gemini Full Session Exporter]', err);
-      const msg = err?.needsPermission
-        ? 'Grant endpoint host access in extension popup Settings'
-        : 'Export failed (check browser console)';
-      setStatus(msg, true);
-      setTimeout(() => {
-        if (!isExporting) setStatus('');
-      }, 5500);
-    } finally {
-      if (clickedThoughtToggles.length) {
-        await restoreCollapsedThoughts(clickedThoughtToggles);
-      }
-      isExporting = false;
-      uiApi?.setBusy(false, null);
-    }
-  }
 
   function writePendingHandoff(payload) {
     const raw = JSON.stringify(payload);
@@ -211,11 +58,11 @@
       'rich-textarea .ql-editor[contenteditable="true"], rich-textarea [contenteditable="true"], div[role="textbox"][contenteditable="true"], textarea[aria-label], textarea'
     );
     for (const el of candidates) {
-      if (el.closest && el.closest(`#${UI_ID}`)) continue;
+      if (el.closest && el.closest(`#${UI_ID}, #${MODAL_HOST_ID}`)) continue;
       const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
       if (rect.width > 40 && rect.height > 12) return el;
     }
-    return candidates.find(el => !(el.closest && el.closest(`#${UI_ID}`))) || null;
+    return candidates.find(el => !(el.closest && el.closest(`#${UI_ID}, #${MODAL_HOST_ID}`))) || null;
   }
 
   function populateGeminiComposer(el, text) {
@@ -311,20 +158,46 @@
     return uid;
   }
 
+  function countSparkStepsInTurn(el) {
+    const rowCount = queryAllDeep(el, '.step-row').length;
+    let maxHeaderSteps = 0;
+    const headers = queryAllDeep(el, '.thinking-header, mat-expansion-panel-header');
+    for (const h of headers) {
+      const raw = `${h.getAttribute('aria-label') || ''} ${h.textContent || ''}`;
+      const m = raw.match(/\b(\d+)\s+steps?\b/i);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (Number.isFinite(n) && n > maxHeaderSteps) maxHeaderSteps = n;
+      }
+    }
+    return Math.max(rowCount, maxHeaderSteps);
+  }
+
   function measureTurnEntry(el, role, forceFresh) {
     const uid = getTurnUid(el);
     const rawLen = (el.textContent || '').length;
     if (!forceFresh && !el.shadowRoot) {
       const cached = turnCleanLenCache.get(el);
       if (cached && cached.rawLen === rawLen) {
-        return { uid, role, sig: cached.sig, chars: cached.cleanLen };
+        return { uid, role, sig: cached.sig, chars: cached.cleanLen, sparkSteps: cached.sparkSteps };
       }
     }
     const txt = extractCleanUiText(el, { skipActionChrome: true });
     const sig = `${role}:${txt.slice(0, 120)}`;
     const cleanLen = txt.length;
-    turnCleanLenCache.set(el, { rawLen, cleanLen, sig });
-    return { uid, role, sig, chars: cleanLen };
+    const sparkSteps = role === 'model' ? countSparkStepsInTurn(el) : 0;
+    turnCleanLenCache.set(el, { rawLen, cleanLen, sig, sparkSteps });
+    return { uid, role, sig, chars: cleanLen, sparkSteps };
+  }
+
+  function findHandoffInModelNode(mNode) {
+    if (!mNode) return '';
+    const codeBlocks = queryAllDeep(mNode, 'pre code, pre, code-block');
+    for (const cb of codeBlocks) {
+      const hit = extractHandoffBlockFromText(cb.innerText || cb.textContent || '');
+      if (hit) return hit;
+    }
+    return '';
   }
 
   function measureLiveSessionState() {
@@ -411,27 +284,27 @@
     let userTurns = 0;
     let modelTurns = 0;
     let charCount = 0;
+    let totalSparkSteps = 0;
     for (const entry of ledgerState.entries) {
       if (entry.role === 'user') userTurns++;
       else modelTurns++;
       charCount += entry.chars;
+      totalSparkSteps += entry.sparkSteps || 0;
     }
 
-    let detectedHandoff = '';
-    const recentModels = mountedNodes
-      .filter(el => el.tagName.toLowerCase() !== 'user-query')
-      .slice(-2)
-      .reverse();
-    for (const mNode of recentModels) {
-      const codeBlocks = queryAllDeep(mNode, 'pre code, pre, code-block');
-      for (const cb of codeBlocks) {
-        const hit = extractHandoffBlockFromText(cb.innerText || cb.textContent || '');
-        if (hit) {
-          detectedHandoff = hit;
-          break;
-        }
+    const lastNode = mountedNodes[mountedNodes.length - 1] || null;
+    const detectedHandoff = (lastNode && lastNode.tagName.toLowerCase() !== 'user-query')
+      ? findHandoffInModelNode(lastNode)
+      : '';
+
+    let olderHandoff = '';
+    for (let i = mountedNodes.length - 2; i >= 0; i--) {
+      if (mountedNodes[i].tagName.toLowerCase() === 'user-query') continue;
+      const hit = findHandoffInModelNode(mountedNodes[i]);
+      if (hit) {
+        olderHandoff = hit;
+        break;
       }
-      if (detectedHandoff) break;
     }
 
     return {
@@ -439,7 +312,9 @@
       userTurns,
       modelTurns,
       charCount,
+      totalSparkSteps,
       detectedHandoff,
+      olderHandoff,
     };
   }
 

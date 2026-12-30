@@ -14,18 +14,24 @@
 
   function buildSettingsPopoverDom() {
     const popover = document.createElement('div');
-    popover.className = 'popover';
+    popover.className = 'popover popover-settings';
     popover.setAttribute('role', 'dialog');
     popover.setAttribute('aria-label', 'Export settings');
     popover.setAttribute('aria-hidden', 'true');
 
     const popHead = document.createElement('div');
     popHead.className = 'pop-head';
+    const popHeadTitle = document.createElement('div');
+    popHeadTitle.className = 'pop-head-title';
     const popTitle = document.createElement('h2');
     popTitle.className = 'pop-title';
     popTitle.textContent = 'Export Settings';
+    const popVer = document.createElement('span');
+    popVer.className = 'pop-ver';
+    popVer.textContent = `v${EXPORTER_VERSION}`;
+    popHeadTitle.append(popTitle, popVer);
     const popClose = makeToolbarButton('×', { cls: 'btn btn-icon', ariaLabel: 'Close settings', tip: 'Close settings' });
-    popHead.append(popTitle, popClose);
+    popHead.append(popHeadTitle, popClose);
 
     const makeCheckbox = (id, labelText) => {
       const row = document.createElement('label');
@@ -143,8 +149,8 @@
     const shareHelper = document.createElement('div');
     shareHelper.className = 'helper';
     shareHelper.textContent = PlatformAdapter.kind === 'chrome-mv3'
-      ? 'Stored locally in Chrome extension storage. Clicking Share uploads scrubbed HTML to POST /api/share with your chosen expiry.'
-      : 'Stored locally in your userscript manager (never synced). Clicking Share uploads HTML to POST /api/share with your chosen expiry.';
+      ? 'Stored locally in Chrome extension storage. Clicking Share opens Preview Before Sharing to remove cards or toggle Privacy Scrub before uploading to POST /api/share.'
+      : 'Stored locally in your userscript manager (never synced). Clicking Share opens Preview Before Sharing to remove cards or toggle Privacy Scrub before uploading to POST /api/share.';
     secShare.append(
       lblShare, shareUrlField.lbl, shareUrlField.inp,
       shareTokField.lbl, shareTokField.inp,
@@ -152,7 +158,16 @@
       shareTtlLbl, ttlRow, shareHelper
     );
 
-    popover.append(popHead, secTheme, secScrub, secHandoff, secShare);
+    const popGrid = document.createElement('div');
+    popGrid.className = 'pop-grid';
+    const col1 = document.createElement('div');
+    col1.className = 'pop-col';
+    col1.append(secTheme, secScrub);
+    const col2 = document.createElement('div');
+    col2.className = 'pop-col';
+    col2.append(secHandoff, secShare);
+    popGrid.append(col1, col2);
+    popover.append(popHead, popGrid);
 
     return {
       popover,
@@ -214,8 +229,13 @@
       '2. Instant Snapshot -> Open Fresh Chat',
       'Builds a handoff from the session goal + latest turn, copies it, and pre-fills a new Gemini tab immediately.'
     );
-    hmActions.append(hmAskBtn, hmInstantBtn);
+    const hmOlderBtn = makeHandoffOption(
+      '3. Launch Earlier Handoff Block',
+      'Opens a fresh Gemini tab pre-filled with the [CLEAN-ROOM HANDOFF] block from an earlier turn in this chat.'
+    );
+    hmOlderBtn.style.display = 'none';
+    hmActions.append(hmAskBtn, hmInstantBtn, hmOlderBtn);
     handoffMenu.append(hmHead, hmSummary, hmActions);
 
-    return { handoffMenu, hmClose, hmSummary, hmAskBtn, hmInstantBtn };
+    return { handoffMenu, hmClose, hmSummary, hmAskBtn, hmInstantBtn, hmOlderBtn };
   }

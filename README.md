@@ -5,7 +5,7 @@
 
 # Gemini Full Session Exporter
 
-Save any Google Gemini conversation in full—thinking steps, timelines, steppers, inline term definitions, source chips, attributed photos, follow-up cards, Canvas chips, and file badges—as a clean offline archive. Switch to a fresh tab before long chats lose context using the live clean character meter and 1-click Clean-Room Handoff. Runs 100% locally in your browser with zero external dependencies, shipped as both a **Userscript** and a **Chrome Manifest V3 extension** (`v1.7.2`).
+Save any Google Gemini conversation in full—thinking steps, timelines, steppers, inline term definitions, source chips, attributed photos, follow-up cards, Canvas chips, and file badges—as a clean offline archive. Preview and delete cards before sharing links, and switch to a fresh tab before long chats lose context using the live clean character meter and 1-click Clean-Room Handoff. Runs 100% locally in your browser with zero external dependencies, shipped as both a **Userscript** and a **Chrome Manifest V3 extension** (`v1.8.1`).
 
 ## Install
 
@@ -13,12 +13,12 @@ Save any Google Gemini conversation in full—thinking steps, timelines, stepper
 
 1. Install [Tampermonkey](https://www.tampermonkey.net/) or [Violentmonkey](https://violentmonkey.github.io/).
 2. Open the raw script link for 1-click install and updates:
-   - **[Install Gemini Full Session Exporter (`v1.7.2`)](https://raw.githubusercontent.com/RealFearTheReaper/Gemini-Full-Session-Exporter/main/gemini-full-session-exporter.user.js)**
+   - **[Install Gemini Full Session Exporter (`v1.8.1`)](https://raw.githubusercontent.com/RealFearTheReaper/Gemini-Full-Session-Exporter/main/gemini-full-session-exporter.user.js)**
 3. Open any Google Gemini chat and use the floating toolbar.
 
 ### Option 2: Chrome Manifest V3 Extension (`CleanRoom Session Exporter for Gemini`)
 
-1. Download `dist/cleanroom-session-exporter-mv3-v1.7.2.zip` (unzip it) or use the `dist/chrome-mv3/` folder from this repository.
+1. Download `dist/cleanroom-session-exporter-mv3-v1.8.1.zip` (unzip it) or use the `dist/chrome-mv3/` folder from this repository.
 2. Open `chrome://extensions`, toggle **Developer mode** on (top-right), click **Load unpacked**, and select `dist/chrome-mv3/`.
 3. Pin **CleanRoom Exporter** from the Chrome toolbar puzzle menu for 1-click exports, Privacy Scrub toggling, and optional Hosted Share settings.
 
@@ -35,7 +35,8 @@ Chrome Web Store submission metadata lives in [CHROMEWEBSTORE.md](CHROMEWEBSTORE
   - **Amber Soft-Nudge (`>= 15` turns or `~60k` chars):** Warns before long sessions compact right before a build or publish step.
   - **Quick Menu (2 Paths):** Insert a structured `[CLEAN-ROOM HANDOFF]` request into Gemini's composer, or snapshot the goal plus latest turn directly into a fresh tab.
   - **Emerald Auto-Detect (`Handoff Ready`):** Detects `[CLEAN-ROOM HANDOFF]` code blocks automatically—1 click opens a fresh Gemini tab (preserving `/u/<N>/` multi-account routing), pre-fills the composer, clears temporary storage once, and cleans the URL.
-- **Optional Hosted Share Endpoint (`Share`):** Bring your own HTTPS `POST /api/share` service with optional `Authorization: Bearer` token, optional `X-License-Key` header, and 1-tap expiry (`1d` | `7d` | `30d` | `Never`). The MV3 extension requests host access only for the single HTTPS origin you configure.
+- **Optional Hosted Share With Live Preview (`Share`):** Opens an isolated preview dialog before any upload occurs so you can delete individual cards, remove a prompt and reply pair in 1 click, `Shift+Click` to batch remove or keep only selected cards, undo (`Ctrl/Cmd+Z`), and toggle **Privacy Scrub** or **Thinking** live. Connect your own HTTPS `POST /api/share` service with optional `Authorization: Bearer` token, optional `X-License-Key` header, and 1-tap expiry (`1d` | `7d` | `30d` | `Never`). The MV3 extension requests host access only for the single HTTPS origin you configure.
+- **Structured Session Metadata (`schemaVersion: 1.5`):** JSON exports and non-scrubbed standalone HTML archives embed compact session metadata (route, surface mode, visible model label, per-turn tool/thought steps, estimated tool rounds, media/code/table counts, and follow-up labels) with zero base64 image duplication. Enabling **Privacy Scrub** omits this embedded script block and clears conversation IDs automatically.
 - **Draggable, Touch-Friendly & WCAG 2.2 AA Ready:** Isolated Shadow DOM toolbar, custom `role="tooltip"` engine (zero native `title` attributes), visible focus rings, `44x44px` coarse-pointer touch targets, and clean reflow down to `390px` mobile screens.
 
 ## Keyboard Shortcuts & Accessibility

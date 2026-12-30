@@ -62,7 +62,7 @@
 
       .status {
         color: var(--text-muted); font-size: 12px; padding: 0 4px; font-variant-numeric: tabular-nums;
-        max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        max-width: min(440px, calc(100vw - 44px)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
       }
       .status:empty { display: none; }
       .status.is-error { color: var(--danger); font-weight: 550; }
@@ -76,16 +76,19 @@
         white-space: nowrap; cursor: pointer;
         transition: background 130ms ease-out, border-color 130ms ease-out, opacity 130ms ease-out;
       }
-      .btn:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--border-strong); }
+      .btn:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--surface-hover); border-color: var(--border-strong); }
       .btn:focus-visible { outline: 2px solid var(--border-strong); outline-offset: 2px; }
       .btn:disabled { opacity: 0.52; cursor: wait; }
+      .btn[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; }
       .btn-primary { background: var(--primary); border-color: oklch(0.66 0.17 258); }
-      .btn-primary:hover:not(:disabled) { background: var(--primary-hover); border-color: oklch(0.72 0.17 258); }
+      .btn-primary:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--primary-hover); border-color: oklch(0.72 0.17 258); }
       .btn-safe[aria-pressed="true"] {
         background: var(--safe-bg); border-color: var(--safe-border); color: oklch(0.97 0.01 158);
       }
       .btn-icon { padding: 6px 8px; font-size: 13.5px; }
       .btn-fallback { background: oklch(0.48 0.15 150); border-color: oklch(0.62 0.15 150); }
+      .btn-reload { background: oklch(0.36 0.10 75); border-color: oklch(0.74 0.15 75); color: oklch(0.98 0.02 80); }
+      .btn-reload:hover:not(:disabled):not([aria-disabled="true"]) { background: oklch(0.42 0.11 75); border-color: oklch(0.82 0.16 75); }
       .btn-handoff { font-variant-numeric: tabular-nums; }
       .btn-handoff[data-state="warn"] {
         background: oklch(0.32 0.08 75); border-color: oklch(0.72 0.15 75); color: oklch(0.97 0.02 80);
@@ -112,8 +115,8 @@
       .handoff-action-sub { font-size: 11.5px; color: var(--text-muted); line-height: 1.35; }
 
       .popover {
-        max-height: min(82vh, 680px); overflow-y: auto; scrollbar-width: thin; position: fixed; z-index: 2147483647;
-        width: 308px; max-width: calc(100vw - 16px); padding: 14px; border-radius: 12px;
+        max-height: min(84vh, calc(100vh - 76px)); overflow-y: auto; scrollbar-width: thin; position: fixed; z-index: 2147483647;
+        width: 312px; max-width: calc(100vw - 24px); padding: 14px; border-radius: 12px;
         background: oklch(0.18 0.016 255 / 0.98); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
         border: 1px solid var(--border); box-shadow: 0 14px 36px rgba(0, 0, 0, 0.52);
         color: var(--text); font-size: 12.5px; line-height: 1.45;
@@ -122,12 +125,25 @@
       }
       .popover.open { opacity: 1; visibility: visible; pointer-events: auto; transform: scale(1); }
       .pop-head {
-        display: flex; align-items: center; justify-content: space-between;
+        display: flex; align-items: center; justify-content: space-between; gap: 8px;
         margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid var(--border);
       }
+      .pop-head-title { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
       .pop-title { font-size: 13px; font-weight: 700; margin: 0; }
+      .pop-ver {
+        font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 11px; font-weight: 650;
+        color: var(--text-muted); background: var(--surface); border: 1px solid var(--border);
+        border-radius: 999px; padding: 1px 7px; font-variant-numeric: tabular-nums; flex-shrink: 0;
+      }
+      .pop-grid { display: flex; flex-direction: column; gap: 12px; }
+      .pop-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+      .pop-col .pop-section { margin-bottom: 0; }
       .pop-section { margin-bottom: 12px; }
       .pop-section:last-child { margin-bottom: 0; }
+      @media (min-width: 720px) and (min-height: 540px) {
+        .popover.popover-settings { width: min(588px, calc(100vw - 24px)); }
+        .popover-settings .pop-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px 18px; align-items: start; }
+      }
       .pop-label {
         display: block; font-size: 11.5px; font-weight: 650; color: var(--text-muted);
         margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.04em;

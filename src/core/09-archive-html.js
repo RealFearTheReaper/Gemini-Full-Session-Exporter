@@ -1,6 +1,181 @@
   // =========================================================================
-  // 9. Standalone Offline HTML Archive Generator
+  // 9. Standalone Offline HTML Archive Generator & Share Curation Helpers
   // =========================================================================
+
+  function buildSessionTelemetryPayload(session) {
+    if (!session || session.privacyScrubbed) return null;
+    const turns = (session.turns || []).map((t, idx) => {
+      const m = typeof computeTurnAuditMetrics === 'function' ? computeTurnAuditMetrics(t, idx + 1) : {};
+      const thoughtSteps = Array.isArray(t.thoughtSteps)
+        ? t.thoughtSteps.map((st, sIdx) => ({
+            index: Number(st.index) || (sIdx + 1),
+            kind: st.kind === 'tool' || st.kind === 'status' ? st.kind : 'thought',
+            text: String(st.text || ''),
+          }))
+        : [];
+      const fallbackToolCount = thoughtSteps.filter(st => st.kind === 'tool').length;
+      const fallbackThoughtCount = thoughtSteps.filter(st => st.kind === 'thought').length;
+      const attachedFiles = (t.files || []).map(f => ({
+        name: String(f?.name || ''),
+        meta: String(f?.meta || ''),
+      }));
+      return {
+        turnIndex: idx + 1,
+        role: t.role || 'model',
+        charCount: Number.isFinite(m.charCount) ? m.charCount : String(t.plainText || '').length,
+        wordCount: Number.isFinite(m.wordCount) ? m.wordCount : 0,
+        thinkingChars: Number.isFinite(m.thinkingChars) ? m.thinkingChars : String(t.thoughtsText || '').length,
+        thoughtsTitle: String(t.thoughtsTitle || ''),
+        thoughtsStepCount: Number(t.thoughtsStepCount || thoughtSteps.length || 0),
+        toolStepCount: Number.isFinite(t.toolStepCount) ? t.toolStepCount : fallbackToolCount,
+        thoughtStepCount: Number.isFinite(t.thoughtStepCount) ? t.thoughtStepCount : fallbackThoughtCount,
+        estimatedToolRounds: Number(t.estimatedToolRounds || 0),
+        thoughtSteps,
+        codeBlockCount: Number.isFinite(m.codeBlockCount) ? m.codeBlockCount : 0,
+        tableCount: Number.isFinite(m.tableCount) ? m.tableCount : 0,
+        imageCount: Number.isFinite(m.imageCount) ? m.imageCount : 0,
+        attachedFiles,
+        elicitationLabels: Array.isArray(m.elicitationLabels) ? m.elicitationLabels : [],
+        signals: m.signals || {
+          hasDecisionTrace: false,
+          hasCleanRoomHandoff: false,
+          hasCompactionMarker: false,
+          hasDeviceDetachWarning: false,
+          unverifiedCount: 0,
+        },
+      };
+    });
+
+    return {
+      schemaVersion: String(session.schemaVersion || (typeof SCHEMA_VERSION === 'string' ? SCHEMA_VERSION : '1.5')),
+      exporterVersion: String(session.exporterVersion || (typeof EXPORTER_VERSION === 'string' ? EXPORTER_VERSION : '1.8.0')),
+      conversationId: String(session.conversationId || ''),
+      routeKind: String(session.routeKind || 'unknown'),
+      surfaceMode: String(session.surfaceMode || 'unknown'),
+      modelLabel: String(session.modelLabel || ''),
+      title: String(session.title || ''),
+      sourceUrl: String(session.sourceUrl || ''),
+      exportedAt: String(session.exportedAt || ''),
+      privacyScrubbed: false,
+      stats: session.stats || {},
+      turns,
+    };
+  }
+
+  function serializeTelemetryScriptTag(session) {
+    const payload = buildSessionTelemetryPayload(session);
+    if (!payload) return '';
+    const safeJson = JSON.stringify(payload)
+      .replace(/<\//g, '<\\/')
+      .replace(/<!--/g, '<\\!--');
+    return `<script type="application/json" id="gfse-session-telemetry">${safeJson}<\/script>`;
+  }
+
+  function findTurnPairIndices(turns, origIdx, removedSet = new Set()) {
+    const list = Array.isArray(turns) ? turns : [];
+    if (origIdx < 0 || origIdx >= list.length || removedSet.has(origIdx)) return [];
+    const target = list[origIdx];
+    if (!target || target.role !== 'user') return [origIdx];
+    const indices = [origIdx];
+    for (let i = origIdx + 1; i < list.length; i++) {
+      if (list[i]?.role === 'user') break;
+      if (!removedSet.has(i)) indices.push(i);
+    }
+    return indices;
+  }
+
+  function computeUtf8ByteLength(str) {
+    const s = String(str || '');
+    if (typeof TextEncoder === 'function') {
+      return new TextEncoder().encode(s).length;
+    }
+    return encodeURIComponent(s).replace(/%[0-9A-F]{2}/g, 'x').length;
+  }
+
+  function recomputeSessionStats(turns) {
+    const list = Array.isArray(turns) ? turns : [];
+    return {
+      totalTurns: list.length,
+      userTurns: list.filter(t => t.role === 'user').length,
+      modelTurns: list.filter(t => t.role !== 'user').length,
+      thinkingPanels: list.filter(t => Boolean(t.thoughtsText || t.thoughtsHtml)).length,
+      embeddedImages: list.reduce(
+        (sum, t) => sum + ((t.images ? t.images.length : 0) + ((t.html || '').match(/<figure class="inline-figure">/g) || []).length),
+        0
+      ),
+      attachedFiles: list.reduce((sum, t) => sum + (t.files ? t.files.length : 0), 0),
+    };
+  }
+
+  function buildCuratedShareSnapshot(rawSession, basePrefs, { removedSet = new Set(), privacyScrub = false, includeThinking = true } = {}) {
+    const keptOrigIndices = [];
+    const keptRawTurns = [];
+    const sourceTurns = rawSession && Array.isArray(rawSession.turns) ? rawSession.turns : [];
+
+    for (let i = 0; i < sourceTurns.length; i++) {
+      if (removedSet && removedSet.has(i)) continue;
+      keptOrigIndices.push(i);
+      keptRawTurns.push(sourceTurns[i]);
+    }
+
+    const effectivePrefs = {
+      ...(basePrefs || (typeof DEFAULT_PREFS !== 'undefined' ? DEFAULT_PREFS : {})),
+      privacyScrub: Boolean(privacyScrub),
+      scrubThinking: !includeThinking,
+    };
+
+    let curatedSession;
+    let redactionCount = 0;
+
+    if (effectivePrefs.privacyScrub && typeof applyPrivacyScrub === 'function') {
+      const subsetSession = {
+        ...rawSession,
+        turns: keptRawTurns,
+        stats: recomputeSessionStats(keptRawTurns),
+      };
+      const res = applyPrivacyScrub(subsetSession, effectivePrefs);
+      curatedSession = res.session;
+      redactionCount = res.redactionCount;
+    } else {
+      const nextTurns = keptRawTurns.map((t, idx) => {
+        const cloned = includeThinking
+          ? { ...t }
+          : {
+              ...t,
+              thoughtsHtml: '',
+              thoughtsText: '',
+              thoughtsTitle: '',
+              thoughtsStepCount: 0,
+              toolStepCount: 0,
+              thoughtStepCount: 0,
+              estimatedToolRounds: 0,
+              thoughtSteps: [],
+            };
+        if (typeof computeTurnAuditMetrics === 'function') {
+          Object.assign(cloned, computeTurnAuditMetrics(cloned, idx + 1));
+        } else {
+          cloned.turnIndex = idx + 1;
+        }
+        return cloned;
+      });
+      curatedSession = {
+        ...rawSession,
+        privacyScrubbed: false,
+        stats: recomputeSessionStats(nextTurns),
+        turns: nextTurns,
+      };
+    }
+
+    const html = buildStandaloneHtml(curatedSession, effectivePrefs);
+    return {
+      session: curatedSession,
+      effectivePrefs,
+      keptOrigIndices,
+      html,
+      htmlBytes: computeUtf8ByteLength(html),
+      redactionCount,
+    };
+  }
 
   function buildStandaloneHtml(session, prefs) {
     const exportedReadable = formatExportTimestamp(session.exportedAt, {
@@ -41,7 +216,7 @@
           : `${thinkingWordCount.toLocaleString()} words`;
 
         const thoughtsBlock = turn.thoughtsHtml
-          ? `<details class="thinking-panel" open>` +
+          ? `<details class="thinking-panel">` +
             `<summary class="thinking-summary">` +
             `<span class="thinking-chevron" aria-hidden="true">▸</span>` +
             `<span class="thinking-title">${escapeHtml(turn.thoughtsTitle || 'Gemini Thinking Process')}</span>` +
@@ -116,13 +291,20 @@
         </div>
         <span class="filter-status" id="filterStatus" role="status" aria-live="polite"></span>
         <button type="button" class="tool-btn" id="toggleCardsBtn" data-tip="Collapse or expand all conversation turns" data-kbd="C">Collapse Cards</button>
-        <button type="button" class="tool-btn" id="toggleThoughtsBtn"${hasThoughts ? ' data-tip="Collapse or expand all thinking panels" data-kbd="T"' : ' aria-disabled="true" data-tip="No thinking panels are present in this export"'}>Collapse Thinking</button>
+        <button type="button" class="tool-btn" id="toggleThoughtsBtn"${hasThoughts ? ' data-tip="Collapse or expand all thinking panels" data-kbd="T"' : ' aria-disabled="true" data-tip="No thinking panels are present in this export"'}>Expand Thinking</button>
         <button type="button" class="tool-btn" id="toggleTocBtn" aria-expanded="true" data-tip="Show or hide the prompt index">Index</button>
         <button type="button" class="tool-btn" id="themeBtn" data-tip="Switch between dark and light reading themes">Light</button>
         <button type="button" class="tool-btn" id="printBtn" data-tip="Print in black-toner grayscale-safe layout or save as PDF">Print / PDF</button>
       </div>
     </div>
   </header>
+
+  <div class="print-notice" id="printNotice" role="status" aria-live="polite" hidden>
+    <div class="print-notice-inner">
+      <span>Auto-print is blocked by this host’s security sandbox. Press <kbd>Ctrl+P</kbd> (or <kbd>Cmd+P</kbd> on Mac) to print or save as PDF.</span>
+      <button type="button" class="tool-btn print-notice-close" id="printNoticeClose" aria-label="Dismiss print notice" data-tip="Dismiss notice" data-kbd="Esc">Dismiss ×</button>
+    </div>
+  </div>
 
   <div class="shell" id="shell">
     <aside class="toc" id="tocPanel" aria-label="Prompt index">
@@ -145,6 +327,7 @@
 
   <div class="ui-tooltip" id="uiTooltip" role="tooltip" aria-hidden="true"></div>
 
+${serializeTelemetryScriptTag(session)}
 <script>
 ${getStandaloneArchiveScript()}
 <\/script>

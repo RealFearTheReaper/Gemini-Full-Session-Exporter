@@ -91,7 +91,7 @@
     });
     const shareBtn = makeToolbarButton('Share', {
       cls: 'btn',
-      tip: 'Upload standalone HTML to your share endpoint and copy a 1-click link for Discord',
+      tip: 'Open Live Share Preview to remove cards, review Privacy Scrub & Thinking, then upload and copy a link',
       ariaLabel: 'Upload HTML and copy share link',
     });
     const pdfBtn = makeToolbarButton('PDF', {
@@ -112,7 +112,7 @@
     handoffBtn.setAttribute('aria-expanded', 'false');
     const settingsBtn = makeToolbarButton('⚙', {
       cls: 'btn btn-icon',
-      tip: 'Export settings: PDF theme, privacy scrub, and hosted share options',
+      tip: `Export settings (v${EXPORTER_VERSION}): PDF theme, privacy scrub, and hosted share options`,
       ariaLabel: 'Open export settings',
     });
     settingsBtn.setAttribute('aria-expanded', 'false');
@@ -140,21 +140,31 @@
     let collapsed = safeStorageGet(STORAGE_COLLAPSED_KEY) === '1';
     let toolbarHidden = safeStorageGet(STORAGE_HIDDEN_KEY) === '1';
     let routeEligible = isExportableGeminiRoute();
-    let latestHandoffState = { isSharePage: false, userTurns: 0, modelTurns: 0, charCount: 0, detectedHandoff: '' };
+    let latestHandoffState = {
+      isSharePage: false, userTurns: 0, modelTurns: 0, charCount: 0,
+      totalSparkSteps: 0, detectedHandoff: '', olderHandoff: '',
+    };
     let dragCtrl = { isDragging: () => false };
 
     const tipCtrl = createBarTooltipController({
-      shadow, tipEl, popover, handoffMenu, isDragging: () => dragCtrl.isDragging(),
+      shadow, tipEl, popover, handoffMenu, isDragging: () => dragCtrl.isDragging(), signal,
     });
 
     function positionFloatingPanel(panelEl) {
       const bRect = bar.getBoundingClientRect();
-      const pRect = panelEl.getBoundingClientRect();
       const gap = 8;
-      let top = bRect.top - pRect.height - gap;
-      if (top < VIEWPORT_MARGIN) top = Math.min(bRect.bottom + gap, window.innerHeight - pRect.height - VIEWPORT_MARGIN);
-      let left = bRect.right - pRect.width;
-      left = Math.max(VIEWPORT_MARGIN, Math.min(left, window.innerWidth - pRect.width - VIEWPORT_MARGIN));
+      const availAbove = Math.max(0, bRect.top - VIEWPORT_MARGIN - gap);
+      const availBelow = Math.max(0, window.innerHeight - bRect.bottom - VIEWPORT_MARGIN - gap);
+      const placeAbove = availAbove >= availBelow;
+      const maxH = Math.floor(Math.min(window.innerHeight - VIEWPORT_MARGIN * 2, Math.max(160, placeAbove ? availAbove : availBelow)));
+      panelEl.style.maxHeight = `${maxH}px`;
+      const pHeight = panelEl.offsetHeight || panelEl.getBoundingClientRect().height;
+      const pWidth = panelEl.offsetWidth || panelEl.getBoundingClientRect().width;
+      const top = placeAbove
+        ? Math.max(VIEWPORT_MARGIN, bRect.top - pHeight - gap)
+        : Math.min(bRect.bottom + gap, window.innerHeight - pHeight - VIEWPORT_MARGIN);
+      let left = bRect.right - pWidth;
+      left = Math.max(VIEWPORT_MARGIN, Math.min(left, window.innerWidth - pWidth - VIEWPORT_MARGIN));
       panelEl.style.top = `${Math.round(Math.max(VIEWPORT_MARGIN, top))}px`;
       panelEl.style.left = `${Math.round(left)}px`;
     }
@@ -172,6 +182,7 @@
       closePopover(false);
       hm.hmSummary.textContent = formatHandoffMenuSummary(latestHandoffState);
       hm.hmAskBtn.style.display = latestHandoffState.isSharePage ? 'none' : '';
+      hm.hmOlderBtn.style.display = (!latestHandoffState.detectedHandoff && latestHandoffState.olderHandoff) ? '' : 'none';
       handoffMenu.classList.add('open');
       handoffMenu.setAttribute('aria-hidden', 'false');
       handoffBtn.setAttribute('aria-expanded', 'true');
@@ -197,28 +208,60 @@
       if (restoreFocus) settingsBtn.focus();
     }
 
+    function getShareDefaultTip() {
+      const shareCfg = loadShareConfig();
+      const expDesc = shareCfg.ttlDays === 0 ? 'permanent' : `expires in ${shareCfg.ttlDays}d`;
+      return `Preview & remove cards before uploading a share link (${expDesc})`;
+    }
+
+    function syncEmptySessionButtons() {
+      if (isExporting) return;
+      const isEmpty = !latestHandoffState.isSharePage &&
+        latestHandoffState.userTurns === 0 &&
+        latestHandoffState.modelTurns === 0;
+      const emptyTip = 'Open or start a Gemini conversation first to export';
+      const specs = [
+        [htmlBtn, 'Export full session as offline HTML archive'],
+        [shareBtn, getShareDefaultTip()],
+        [pdfBtn, 'Export full session as low-density PDF (Dark by default; switchable to Light Grayscale in Settings)'],
+        [jsonBtn, 'Export structured session data as JSON'],
+      ];
+      for (const [btn, normalTip] of specs) {
+        if (isEmpty) {
+          btn.setAttribute('aria-disabled', 'true');
+          btn.setAttribute('data-tip', emptyTip);
+        } else {
+          btn.removeAttribute('aria-disabled');
+          btn.setAttribute('data-tip', normalTip);
+        }
+        if (tipCtrl.getActiveTrigger() === btn) tipCtrl.refreshActive();
+      }
+    }
+
     function refreshHandoffMeter() {
       latestHandoffState = measureLiveSessionState();
+      syncEmptySessionButtons();
       const visible = !collapsed && prefs.showHandoffBtn !== false;
       handoffBtn.style.display = visible ? '' : 'none';
       if (!visible) return;
-      const { userTurns, charCount, detectedHandoff } = latestHandoffState;
+      const { userTurns, charCount, totalSparkSteps, detectedHandoff, olderHandoff } = latestHandoffState;
       const turnWord = userTurns === 1 ? 'turn' : 'turns';
       const fullLabel = formatCompactChars(charCount);
       const shortLabel = formatCompactChars(charCount, { short: true });
+      const stepSuffix = totalSparkSteps > 0 ? `, ${totalSparkSteps} tool/thinking steps` : '';
       const prevLabel = handoffBtn.textContent;
       if (detectedHandoff) {
         handoffBtn.dataset.state = 'ready';
         handoffBtn.textContent = 'Handoff Ready';
-        handoffBtn.setAttribute('data-tip', 'Clean-Room Handoff detected! Click once to open a fresh Gemini tab with this handoff pre-filled (and copied).');
-      } else if (userTurns >= prefs.handoffTurnThreshold || charCount >= prefs.handoffCharThreshold) {
+        handoffBtn.setAttribute('data-tip', `Clean-Room Handoff ready (${userTurns} ${turnWord}, ${fullLabel}${stepSuffix}) — click once to open a fresh Gemini tab with this handoff pre-filled and copied.`);
+      } else if (userTurns >= prefs.handoffTurnThreshold || charCount >= prefs.handoffCharThreshold || totalSparkSteps >= HANDOFF_SPARK_STEP_WARN_THRESHOLD) {
         handoffBtn.dataset.state = 'warn';
         handoffBtn.textContent = shortLabel ? `Handoff · ${userTurns}t · ${shortLabel}` : `Handoff · ${userTurns}t`;
-        handoffBtn.setAttribute('data-tip', `Session depth: ${userTurns} ${turnWord} (${fullLabel}). Recommended before starting a new build phase to avoid compaction drift.`);
+        handoffBtn.setAttribute('data-tip', `Session depth: ${userTurns} ${turnWord} (${fullLabel}${stepSuffix}). Recommended before starting a new build phase to avoid compaction drift.`);
       } else {
         handoffBtn.dataset.state = 'normal';
         handoffBtn.textContent = userTurns > 0 ? `Handoff · ${userTurns}t${shortLabel ? ' · ' + shortLabel : ''}` : 'Handoff';
-        handoffBtn.setAttribute('data-tip', `Clean-Room Handoff (${userTurns} ${turnWord}, ${fullLabel}): launch a fresh Gemini chat tab with context pre-filled`);
+        handoffBtn.setAttribute('data-tip', `Clean-Room Handoff (${userTurns} ${turnWord}, ${fullLabel}${stepSuffix}): launch a fresh Gemini chat tab with context pre-filled`);
       }
       if (handoffBtn.textContent !== prevLabel && host.style.left) {
         requestAnimationFrame(reclampIfPositioned);
@@ -227,6 +270,7 @@
       if (handoffMenu.classList.contains('open')) {
         hm.hmSummary.textContent = formatHandoffMenuSummary(latestHandoffState);
         hm.hmAskBtn.style.display = latestHandoffState.isSharePage ? 'none' : '';
+        hm.hmOlderBtn.style.display = (!detectedHandoff && olderHandoff) ? '' : 'none';
       }
     }
 
@@ -245,8 +289,6 @@
       if (settings.shareTokField.inp.value !== shareCfg.token) settings.shareTokField.inp.value = shareCfg.token;
       if (settings.shareLicField.inp.value !== shareCfg.licenseKey) settings.shareLicField.inp.value = shareCfg.licenseKey;
       settings.ttlButtons.forEach(b => b.setAttribute('aria-pressed', Number(b.dataset.ttlDays) === shareCfg.ttlDays ? 'true' : 'false'));
-      const expDesc = shareCfg.ttlDays === 0 ? 'permanent' : `expires in ${shareCfg.ttlDays}d`;
-      shareBtn.setAttribute('data-tip', `Upload standalone HTML to your share endpoint and copy a 1-click link (${expDesc})`);
       refreshHandoffMeter();
     }
     syncPrefsUI();
@@ -314,6 +356,12 @@
     hm.hmInstantBtn.addEventListener('click', () => {
       closeHandoffMenu(false);
       launchHandoffToNewTab(buildInstantDomSnapshotPrompt());
+    });
+    hm.hmOlderBtn.addEventListener('click', () => {
+      closeHandoffMenu(false);
+      if (latestHandoffState.olderHandoff) {
+        launchHandoffToNewTab(latestHandoffState.olderHandoff);
+      }
     });
 
     settingsBtn.addEventListener('click', () => {
@@ -421,10 +469,20 @@
       onDragStart: () => { tipCtrl.hide(true); closePopover(false); closeHandoffMenu(false); },
     });
 
-    htmlBtn.addEventListener('click', () => runExport('html'));
-    shareBtn.addEventListener('click', () => runExport('share'));
-    pdfBtn.addEventListener('click', () => runExport('pdf'));
-    jsonBtn.addEventListener('click', () => runExport('json'));
+    const guardExportClick = (btn, format) => {
+      btn.addEventListener('click', () => {
+        refreshHandoffMeter();
+        if (btn.getAttribute('aria-disabled') === 'true') {
+          tipCtrl.show(btn, true);
+          return;
+        }
+        runExport(format);
+      });
+    };
+    guardExportClick(htmlBtn, 'html');
+    guardExportClick(shareBtn, 'share');
+    guardExportClick(pdfBtn, 'pdf');
+    guardExportClick(jsonBtn, 'json');
     collapseBtn.addEventListener('click', () => {
       collapsed = !collapsed;
       safeStorageSet(STORAGE_COLLAPSED_KEY, collapsed ? '1' : '0');
@@ -452,9 +510,17 @@
         pdfBtn.textContent = busy && activeFormat === 'pdf' ? 'PDF…' : 'PDF';
         jsonBtn.textContent = busy && activeFormat === 'json' ? 'JSON…' : 'JSON';
       },
-      showFallbackAction(label, onClick, tipText = 'Open print-ready PDF view in a new tab') {
+      showFallbackAction(label, onClick, tipText = 'Open print-ready PDF view in a new tab', { variant = '' } = {}) {
+        const existingBtn = fallbackSlot.firstElementChild;
+        const isWarn = variant === 'warn' || /^Reload\b/.test(label);
+        if (existingBtn && existingBtn.textContent === label) {
+          existingBtn.setAttribute('data-tip', tipText);
+          existingBtn.className = isWarn ? 'btn btn-reload' : 'btn btn-fallback';
+          if (tipCtrl.getActiveTrigger() === existingBtn) tipCtrl.refreshActive();
+          return;
+        }
         fallbackSlot.textContent = '';
-        const btn = makeToolbarButton(label, { cls: 'btn btn-fallback', tip: tipText });
+        const btn = makeToolbarButton(label, { cls: isWarn ? 'btn btn-reload' : 'btn btn-fallback', tip: tipText });
         btn.addEventListener('click', () => { onClick(); uiApi.clearFallbackAction(); });
         fallbackSlot.appendChild(btn);
         if (!collapsed) fallbackSlot.style.display = '';
@@ -485,11 +551,16 @@
         refreshHandoffMeter();
         return {
           userTurns: latestHandoffState.userTurns,
+          modelTurns: latestHandoffState.modelTurns,
           charCount: latestHandoffState.charCount,
+          totalSparkSteps: latestHandoffState.totalSparkSteps,
           formattedChars: formatCompactChars(latestHandoffState.charCount),
           routeEligible,
           handoffReady: Boolean(latestHandoffState.detectedHandoff),
-          handoffWarn: latestHandoffState.userTurns >= prefs.handoffTurnThreshold || latestHandoffState.charCount >= prefs.handoffCharThreshold,
+          handoffWarn:
+            latestHandoffState.userTurns >= prefs.handoffTurnThreshold ||
+            latestHandoffState.charCount >= prefs.handoffCharThreshold ||
+            latestHandoffState.totalSparkSteps >= HANDOFF_SPARK_STEP_WARN_THRESHOLD,
           privacyScrub: Boolean(prefs.privacyScrub),
           toolbarHidden,
         };
@@ -499,92 +570,3 @@
       syncRouteVisibility,
     };
   }
-
-  PlatformAdapter.registerCommands({
-    exportHtml: () => runExport('html'),
-    exportShare: () => runExport('share'),
-    exportPdf: () => runExport('pdf'),
-    exportJson: () => runExport('json'),
-    cleanroomHandoff: () => {
-      const st = measureLiveSessionState();
-      launchHandoffToNewTab(st.detectedHandoff || buildInstantDomSnapshotPrompt());
-    },
-    toggleToolbar: () => uiApi?.toggleHidden?.(),
-    resetPosition: () => uiApi?.resetPosition?.(),
-    toggleClean: () => { uiApi?.syncFromStorage?.(); },
-    openShareSettings: () => uiApi?.openShareSettings?.(),
-    getState: () => uiApi?.getState?.() || {},
-  });
-
-  PlatformAdapter.onPrefChanged(() => {
-    currentPrefs = null;
-    cachedShareConfig = null;
-    uiApi?.syncFromStorage?.();
-  });
-
-  let meterDebounceTimer = null;
-  let lastSeenHref = window.location.href;
-  let exporterBooted = false;
-
-  function scheduleHandoffMeterRefresh() {
-    if (meterDebounceTimer) return;
-    meterDebounceTimer = setTimeout(() => { meterDebounceTimer = null; uiApi?.refreshHandoffMeter?.(); }, 350);
-  }
-
-  function onSpaUrlCheck(forceRefresh = false) {
-    const changed = window.location.href !== lastSeenHref;
-    if (changed) lastSeenHref = window.location.href;
-    mountUI();
-    uiApi?.syncRouteVisibility?.();
-    if (changed || forceRefresh) uiApi?.refreshHandoffMeter?.();
-    if (changed) tryConsumeIncomingHandoff();
-  }
-
-  function patchHistoryForSpa() {
-    if (!window.history || window.history.__gfseHistoryPatched) return;
-    try {
-      Object.defineProperty(window.history, '__gfseHistoryPatched', { value: true, enumerable: false, configurable: true });
-      for (const method of ['pushState', 'replaceState']) {
-        const orig = window.history[method];
-        if (typeof orig !== 'function') continue;
-        window.history[method] = function (...args) {
-          const ret = orig.apply(this, args);
-          queueMicrotask(() => onSpaUrlCheck(true));
-          return ret;
-        };
-      }
-    } catch { /* ignore read-only history */ }
-  }
-
-  function bootExporter() {
-    if (exporterBooted) return;
-    exporterBooted = true;
-    patchHistoryForSpa();
-    mountUI();
-    const observer = new MutationObserver(() => {
-      if (window.location.href !== lastSeenHref) onSpaUrlCheck(true);
-      else { mountUI(); uiApi?.syncRouteVisibility?.(); }
-      scheduleHandoffMeterRefresh();
-    });
-    if (document.documentElement) {
-      observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
-    }
-    window.addEventListener('popstate', () => onSpaUrlCheck(true));
-    window.addEventListener('hashchange', () => onSpaUrlCheck(true));
-    window.navigation?.addEventListener?.('navigatesuccess', () => onSpaUrlCheck(true));
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') onSpaUrlCheck(true);
-    });
-    setInterval(() => {
-      if (document.visibilityState !== 'visible') return;
-      onSpaUrlCheck(true);
-    }, 1500);
-    Promise.race([initPrefsFromPlatform(), sleep(1500)]).finally(() => {
-      mountUI();
-      uiApi?.syncFromStorage?.();
-      tryConsumeIncomingHandoff();
-    });
-  }
-
-  if (document.body || document.readyState !== 'loading') bootExporter();
-  else document.addEventListener('DOMContentLoaded', bootExporter, { once: true });

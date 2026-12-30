@@ -1,6 +1,6 @@
 # Privacy Policy for CleanRoom Session Exporter for Gemini
 
-Last updated: 2026-12-20
+Last updated: 2026-12-30
 
 Canonical web policy: [fearthereaper.dev/privacy](https://fearthereaper.dev/privacy/)
 
@@ -25,7 +25,7 @@ These settings stay on your device and are never synced by this extension to the
 
 - **Default exports (`HTML`, `PDF`, `JSON`, `Clean-Room Handoff`):** Zero conversation text is sent to any external server.
 - **Image embedding:** When building an offline HTML or PDF export, embedded images hosted on Google image domains (`*.googleusercontent.com`, `*.ggpht.com`) are fetched directly by your browser to inline them into your local file.
-- **Hosted Share (`Share Link` button):** Only when you explicitly configure an HTTPS endpoint URL (such as CleanRoom Pro at `https://share.fearthereaper.dev` or your own self-hosted server) and click **Share** / **Share Link** does the extension send the generated HTML archive (after local Privacy Scrub redaction, if enabled) to your chosen endpoint with your configured `Authorization` or `X-License-Key` header and `ttl_days` expiry. Chrome prompts you to grant host access exclusively for that single origin before any upload occurs.
+- **Hosted Share (`Share Link` button):** Clicking **Share** / **Share Link** first opens a local **Live Share Preview** dialog inside your browser so you can remove cards or toggle **Privacy Scrub** / **Thinking** before any upload happens. Only after you click **Upload & Copy Link** does the extension send the curated HTML archive (omitting embedded session metadata and conversation IDs when Privacy Scrub is enabled) to your configured HTTPS endpoint with your `Authorization` or `X-License-Key` header and `ttl_days` expiry. Chrome prompts you to grant host access exclusively for that single origin before any upload occurs.
 
 ## Third-Party Services & Tracking
 

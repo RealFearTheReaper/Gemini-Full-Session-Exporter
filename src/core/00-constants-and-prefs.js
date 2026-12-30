@@ -3,10 +3,15 @@
   // =========================================================================
 
   const UI_ID = 'vm-gemini-full-export-bar';
+  const MODAL_HOST_ID = 'vm-gemini-share-preview-host';
+  const EXPORTER_VERSION = '1.8.1';
+  const SCHEMA_VERSION = '1.5';
   const STORAGE_COLLAPSED_KEY = 'vm_gemini_full_export_collapsed';
   const STORAGE_HIDDEN_KEY = 'vm_gemini_full_export_hidden_v1';
   const STORAGE_POS_KEY = 'vm_gemini_full_export_pos_v1';
   const STORAGE_PREFS_KEY = 'vm_gemini_full_export_prefs_v1';
+  const STORAGE_ACTIVE_VERSION_KEY = 'vm_gemini_exporter_latest_ver_v1';
+  const HANDOFF_SPARK_STEP_WARN_THRESHOLD = 80;
   const PENDING_HANDOFF_KEY = 'vm_gemini_pending_handoff_v1';
   const SHARE_ENDPOINT_KEY = 'vm_gemini_share_endpoint_v1';
   const SHARE_TOKEN_KEY = 'vm_gemini_share_token_v1';
@@ -57,6 +62,39 @@
     } catch {
       // ignore
     }
+  }
+
+  function compareSemver(a, b) {
+    const parse = s => String(s || '').trim().replace(/^v/i, '').split('.').slice(0, 3).map(p => {
+      const n = parseInt(p, 10);
+      return Number.isFinite(n) && n >= 0 ? n : 0;
+    });
+    const pa = parse(a);
+    const pb = parse(b);
+    for (let i = 0; i < 3; i++) {
+      const da = pa[i] || 0;
+      const db = pb[i] || 0;
+      if (da > db) return 1;
+      if (da < db) return -1;
+    }
+    return 0;
+  }
+
+  function syncActiveVersionStamp() {
+    const stored = String(safeStorageGet(STORAGE_ACTIVE_VERSION_KEY) || '').trim();
+    if (!stored || compareSemver(EXPORTER_VERSION, stored) >= 0) {
+      if (stored !== EXPORTER_VERSION) {
+        safeStorageSet(STORAGE_ACTIVE_VERSION_KEY, EXPORTER_VERSION);
+      }
+      return { stale: false, latestVersion: EXPORTER_VERSION };
+    }
+    return { stale: true, latestVersion: stored };
+  }
+
+  function isMv3ContextInvalidated() {
+    return typeof PlatformAdapter !== 'undefined' &&
+      PlatformAdapter.kind === 'chrome-mv3' &&
+      (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.id);
   }
 
   function normalizePrefs(parsed) {

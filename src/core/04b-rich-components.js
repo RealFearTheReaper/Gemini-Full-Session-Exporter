@@ -102,20 +102,25 @@
     const testId = el.getAttribute('data-test-id') || '';
     const aria = el.getAttribute('aria-label') || '';
 
-    if (tag === 'source-footnote' || tag === 'sources-carousel-inline' || tag === 'citation-chip' || tag === 'source-chip') {
+    if (/\belicitation/i.test(`${tag} ${cls} ${testId}`) || (el.closest && el.closest('elicitations, [class*="elicitation" i]'))) {
+      return false;
+    }
+
+    if (tag === 'source-footnote' || tag === 'sources-carousel-inline' || tag === 'source-inline-chip' || tag === 'citation-chip' || tag === 'source-chip') {
       return true;
     }
-    if (/\b(source-footnote|sources-carousel-inline|source-chip|citation-chip|inline-source|footnote-chip|citation-pill)\b/i.test(`${tag} ${cls} ${testId}`)) {
+    if (/\b(source-footnote|sources-carousel-inline|source-inline-chip|source-chip|citation-chip|inline-source|footnote-chip|citation-pill)\b/i.test(`${tag} ${cls} ${testId}`)) {
       return true;
     }
     if ((tag === 'button' || el.getAttribute('role') === 'button') && !queryAllDeep(el, 'img').some(isContentImage)) {
-      if (/\b(source|sources|citation|citations|footnote|view source|open source)\b/i.test(`${cls} ${testId} ${aria}`)) {
-        return true;
-      }
-      if (el.closest && el.closest('source-footnote, sources-carousel-inline, sup, [class*="source-footnote" i], [class*="citation" i]')) {
-        return true;
-      }
       const txt = extractCleanUiText(el);
+      if (isToolApprovalLabel(txt)) return false;
+      if (/\b(?:source|sources|citation|citations|source-chip|citation-chip|footnote|footnote-chip|citation-pill|view source|open source)\b/i.test(`${cls} ${testId} ${aria}`)) {
+        return true;
+      }
+      if (el.closest && el.closest('source-footnote, sources-carousel-inline, source-inline-chip, sup, .source-inline-chip-container, [class*="source-footnote" i]')) {
+        return true;
+      }
       if (/^[^\n]{1,48}\s\+\s*\d+$/.test(txt) || /^\[\d{1,3}\]$/.test(txt)) {
         return true;
       }
@@ -132,7 +137,7 @@
     if (safeHref) {
       return `<a class="source-chip" href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`;
     }
-    return `<span class="source-chip">${escapeHtml(label)}</span>`;
+    return `<span class="source-chip" tabindex="0" data-tip="Inline citation group from Gemini chat (source URLs were inside a collapsed drawer)">${escapeHtml(label)}</span>`;
   }
 
   function resolveInlineExpansionDefinition(el, term, ctx) {

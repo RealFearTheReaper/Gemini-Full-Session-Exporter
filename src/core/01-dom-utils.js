@@ -6,6 +6,8 @@
 
   const ACTION_CHROME_LABEL_RE = /^(?:copy|copy code|copy table|copy response|copied|share|export to sheets|open in docs|open in colab|listen|read aloud|stop|good response|bad response|modify response|more|more options|show drafts|hide drafts|show thinking|hide thinking|retry|regenerate|edit|cancel|submit|send|google it|search google|double-check response|sources|view sources|show more|show less)$/i;
 
+  const TOOL_APPROVAL_LABEL_RE = /^(?:don['’]t allow|allow once|allow for this chat|always allow|deny|take over task)$/i;
+
   function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
   }
@@ -22,7 +24,7 @@
 
     const all = root.querySelectorAll('*');
     for (const el of all) {
-      if (el.shadowRoot && el.id !== UI_ID) {
+      if (el.shadowRoot && el.id !== UI_ID && el.id !== MODAL_HOST_ID) {
         queryAllDeep(el.shadowRoot, selector, results);
       }
     }
@@ -65,6 +67,11 @@
     return Boolean(t) && ACTION_CHROME_LABEL_RE.test(t);
   }
 
+  function isToolApprovalLabel(str) {
+    const t = String(str ?? '').replace(/\s+/g, ' ').trim();
+    return Boolean(t) && TOOL_APPROVAL_LABEL_RE.test(t);
+  }
+
   const ACTION_CHROME_TAGS = new Set([
     'message-actions', 'response-actions', 'tts-control',
     'thumb-up-button', 'thumb-down-button', 'copy-button', 'share-button',
@@ -84,7 +91,7 @@
       if (!node) return '';
       if (node.nodeType === Node.TEXT_NODE) return node.nodeValue || '';
       if (node.nodeType !== Node.ELEMENT_NODE) return '';
-      if (node.id === UI_ID) return '';
+      if (node.id === UI_ID || node.id === MODAL_HOST_ID) return '';
 
       const tag = node.tagName.toLowerCase();
       if (skippedTags.has(tag)) return '';
@@ -155,7 +162,7 @@
 
   function isIgnoredChrome(el, { allowThoughts = false } = {}) {
     if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
-    if (el.id === UI_ID) return true;
+    if (el.id === UI_ID || el.id === MODAL_HOST_ID) return true;
     const tag = el.tagName.toLowerCase();
 
     const blockedTags = new Set([

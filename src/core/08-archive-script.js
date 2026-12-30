@@ -10,6 +10,8 @@
   const toggleThoughtsBtn = document.getElementById('toggleThoughtsBtn');
   const toggleTocBtn = document.getElementById('toggleTocBtn');
   const printBtn = document.getElementById('printBtn');
+  const printNotice = document.getElementById('printNotice');
+  const printNoticeClose = document.getElementById('printNoticeClose');
   const searchInput = document.getElementById('searchInput');
   const filterStatus = document.getElementById('filterStatus');
   const emptyFilter = document.getElementById('emptyFilter');
@@ -75,6 +77,10 @@
   }
 
   function showTooltip(trigger, immediate) {
+    if (trigger && trigger.classList && trigger.classList.contains('turn-preview')) {
+      const parentTurn = trigger.closest('details.turn');
+      if (parentTurn && parentTurn.open) return;
+    }
     const text = resolveTriggerTipText(trigger);
     if (!text) return;
     clearTimeout(tipTimer);
@@ -140,6 +146,8 @@
     if (trigger && trigger.matches(':focus-visible')) showTooltip(trigger, true);
   });
   document.addEventListener('focusout', () => hideTooltip(true));
+  window.addEventListener('scroll', () => hideTooltip(true), { passive: true, capture: true });
+  window.addEventListener('wheel', () => hideTooltip(true), { passive: true });
 
   let savedTheme = null;
   try { savedTheme = localStorage.getItem('gemini_archive_theme'); } catch {}
@@ -170,7 +178,7 @@
   }
   toggleCardsBtn.addEventListener('click', toggleAllCards);
 
-  let allThoughtsExpanded = true;
+  let allThoughtsExpanded = false;
   function syncThoughtsButton() {
     const panels = Array.from(document.querySelectorAll('details.thinking-panel'));
     if (!panels.length) return;
@@ -182,10 +190,19 @@
     const panels = document.querySelectorAll('details.thinking-panel');
     if (!panels.length) return;
     const nextOpen = !allThoughtsExpanded;
-    panels.forEach(p => { p.open = nextOpen; });
+    panels.forEach(p => {
+      p.open = nextOpen;
+      if (nextOpen) {
+        const parentCard = p.closest('details.turn');
+        if (parentCard && !parentCard.open) parentCard.open = true;
+      }
+    });
     allThoughtsExpanded = nextOpen;
     toggleThoughtsBtn.textContent = allThoughtsExpanded ? 'Collapse Thinking' : 'Expand Thinking';
+    if (nextOpen) syncCardsButton();
   }
+  syncCardsButton();
+  syncThoughtsButton();
   toggleThoughtsBtn.addEventListener('click', toggleAllThoughts);
 
   document.addEventListener('toggle', e => {
@@ -215,7 +232,33 @@
     }
   });
 
-  printBtn.addEventListener('click', () => window.print());
+  function triggerArchivePrint() {
+    if (printNotice) printNotice.hidden = true;
+    let printOpened = false;
+    const markOpened = () => { printOpened = true; };
+    const printMq = typeof window.matchMedia === 'function' ? window.matchMedia('print') : null;
+    const onMqChange = evt => { if (evt && evt.matches) markOpened(); };
+    window.addEventListener('beforeprint', markOpened, { once: true });
+    if (printMq && typeof printMq.addEventListener === 'function') {
+      printMq.addEventListener('change', onMqChange);
+    }
+    try { window.print(); } catch {}
+    setTimeout(() => {
+      window.removeEventListener('beforeprint', markOpened);
+      if (printMq && typeof printMq.removeEventListener === 'function') {
+        printMq.removeEventListener('change', onMqChange);
+      }
+      if (!printOpened && printNotice) {
+        printNotice.hidden = false;
+      }
+    }, 240);
+  }
+  printBtn.addEventListener('click', triggerArchivePrint);
+  if (printNoticeClose) {
+    printNoticeClose.addEventListener('click', () => {
+      if (printNotice) printNotice.hidden = true;
+    });
+  }
 
   function applyFilter() {
     const q = searchInput.value.trim().toLowerCase();
@@ -265,11 +308,14 @@
     if (promptBtn) {
       const promptTxt = (promptBtn.querySelector('.lmdx-elicitation-text')?.textContent || '').trim();
       const arrowEl = promptBtn.querySelector('.lmdx-elicitation-arrow');
-      const origArrow = arrowEl ? arrowEl.textContent : '↳';
       const ok = promptTxt ? await copyArchiveText(promptTxt) : false;
+      promptBtn.classList.toggle('is-copied', ok);
       if (arrowEl) {
-        arrowEl.textContent = ok ? 'Copied' : 'Failed';
-        setTimeout(() => { arrowEl.textContent = origArrow; }, 1600);
+        arrowEl.textContent = ok ? '✓ Copied prompt' : 'Copy failed';
+        setTimeout(() => {
+          promptBtn.classList.remove('is-copied');
+          arrowEl.textContent = 'Copy prompt ↳';
+        }, 1600);
       }
       return;
     }
@@ -319,6 +365,7 @@
     if (e.key === 'Escape') {
       if (tooltipEl.classList.contains('open')) { hideTooltip(true); return; }
       if (lightbox.classList.contains('open')) { closeLightbox(); return; }
+      if (printNotice && !printNotice.hidden) { printNotice.hidden = true; return; }
     }
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable) return;
     if (e.key === '/') { e.preventDefault(); searchInput.focus(); }

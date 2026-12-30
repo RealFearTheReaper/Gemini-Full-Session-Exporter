@@ -130,17 +130,33 @@
         const turns = Number(resp.userTurns || 0);
         const warn = Boolean(resp.handoffWarn);
         const ready = Boolean(resp.handoffReady);
+        const sparkSteps = Number(resp.totalSparkSteps || 0);
+        const stepSuffix = sparkSteps > 0 ? `, ${sparkSteps} tool/thinking steps` : '';
         const charsLabel = resp.formattedChars || (Math.round((resp.charCount || 0) / 1000) + 'k chars');
+        const turnWord = turns === 1 ? 'turn' : 'turns';
         tabStatePill.dataset.state = ready ? 'active' : (warn ? 'warn' : 'active');
         tabStatePill.textContent = ready
           ? 'Handoff Ready'
           : (turns > 0 ? `Ready · ${turns}t` : 'Gemini Ready');
         tabStatePill.setAttribute(
           'data-tip',
-          turns > 0
-            ? `Active Gemini session: ${turns} ${turns === 1 ? 'turn' : 'turns'} (${charsLabel})`
-            : 'Active Gemini tab ready to export'
+          ready
+            ? `Clean-Room Handoff ready (${turns} ${turnWord}, ${charsLabel}${stepSuffix})`
+            : (turns > 0
+              ? `Active Gemini session: ${turns} ${turnWord} (${charsLabel}${stepSuffix})`
+              : 'Active Gemini tab ready to export')
         );
+        const handoffBtn = document.getElementById('btnHandoff');
+        if (handoffBtn) {
+          handoffBtn.setAttribute(
+            'data-tip',
+            ready
+              ? `Clean-Room Handoff ready (${turns} ${turnWord}, ${charsLabel}${stepSuffix}) — open a fresh Gemini tab pre-filled and copied`
+              : (turns > 0
+                ? `Open a fresh Gemini chat tab with Clean-Room Handoff context pre-filled (${turns} ${turnWord}, ${charsLabel}${stepSuffix})`
+                : 'Open a fresh Gemini chat tab with Clean-Room Handoff context pre-filled')
+          );
+        }
         openGeminiBanner.classList.remove('visible');
         setActionsEnabled(true);
         return;
@@ -184,10 +200,23 @@
   for (const btn of actionButtons) {
     btn.addEventListener('click', () => {
       const cmd = btn.dataset.action;
-      if (cmd === 'export-share' && !normalizeEndpoint(shareEndpointInput.value)) {
-        shareSettingsPanel.open = true;
-        shareEndpointInput.focus();
-        setStatus('Enter your HTTPS Share Endpoint URL first.', 'error');
+      if (cmd === 'export-share') {
+        const ep = normalizeEndpoint(shareEndpointInput.value);
+        const tok = shareTokenInput.value.trim();
+        const lic = shareLicenseInput.value.trim();
+        if (!ep || (!tok && !lic)) {
+          shareSettingsPanel.open = true;
+          if (!ep) shareEndpointInput.focus();
+          else shareTokenInput.focus();
+          setStatus('Set Share Endpoint & Token/Key first.', 'error');
+          return;
+        }
+        dispatchTabCommand(cmd, btn.textContent.trim()).then(() => {
+          setStatus('Opening Share Preview on Gemini tab…', 'ok');
+          if (window.location.protocol === 'chrome-extension:') {
+            setTimeout(() => { try { window.close(); } catch { /* ignore */ } }, 200);
+          }
+        });
         return;
       }
       dispatchTabCommand(cmd, btn.textContent.trim());

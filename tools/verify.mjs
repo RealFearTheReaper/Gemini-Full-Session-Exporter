@@ -57,6 +57,7 @@ function runHygieneScan() {
     { name: 'personal drop folder', re: new RegExp('_Gemini_' + 'Drop', 'i') },
     { name: 'personal username', re: new RegExp('\\bka' + 'lgs\\b', 'i') },
     { name: 'private Cloud Run URL', re: new RegExp('starforge-share[^\\s"\']*' + '\\.run\\.app', 'i') },
+    { name: 'internal telemetry db name', re: new RegExp('harness_' + 'telemetry', 'i') },
     { name: 'literal GitHub token', re: new RegExp('\\bgh' + 'p_[A-Za-z0-9]{20,}\\b') },
     { name: 'literal Google API key', re: new RegExp('\\bAI' + 'za[0-9A-Za-z\\-_]{30,}\\b') },
     { name: 'literal AWS key', re: new RegExp('\\bAK' + 'IA[0-9A-Z]{16}\\b') },

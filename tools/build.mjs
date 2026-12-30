@@ -155,6 +155,13 @@ export function buildAll({ write = true } = {}) {
     checkOrWrite(path.join(MV3_DIR, rel), buf, `dist/chrome-mv3/${rel}`);
   }
   const zipPath = path.join(DIST_DIR, assembled.zipName);
+  if (write && fs.existsSync(DIST_DIR)) {
+    for (const entry of fs.readdirSync(DIST_DIR)) {
+      if (/^cleanroom-session-exporter-mv3-v.+\.zip$/i.test(entry) && entry !== assembled.zipName) {
+        fs.unlinkSync(path.join(DIST_DIR, entry));
+      }
+    }
+  }
   checkOrWrite(zipPath, assembled.zipBuf, `dist/${assembled.zipName}`);
 
   return {

@@ -22,6 +22,7 @@
 
         const cleanBodyHtml = (turn.html || '')
           .replace(/<button[^>]*data-copy-code[^>]*>.*?<\/button>/gi, '')
+          .replace(/<span class="lmdx-elicitation-arrow"[^>]*>[\s\S]*?<\/span>/gi, '')
           .replace(/<button[^>]*class="lmdx-elicitation-card"[^>]*>([\s\S]*?)<\/button>/gi, '<div class="lmdx-elicitation-card">$1</div>')
           .replace(/<span class="expansion-def"[^>]*>[\s\S]*?<\/span>/gi, '');
 

@@ -2,6 +2,46 @@
 
 All notable changes to this project are documented in this file.
 
+## [v1.8.1] - 2026-12-30
+
+### Added
+- Cross-window stale-session version guard (`src/core/15-boot-lifecycle.js` and `compareSemver` / `syncActiveVersionStamp` in `00-constants-and-prefs.js`) showing a 1-click **Reload for vX.Y.Z** (or **Reload Tab** if MV3 runtime context invalidates) amber action when an unrefreshed PWA window lags behind a newer installed version.
+- Hosted-sandbox **Print / PDF** fallback notice (`#printNotice`) in standalone HTML archives when `beforeprint` does not fire within `240ms` under `CSP sandbox` without `allow-modals`, instructing `Ctrl+P` / `Cmd+P` with dismiss button and `Escape` support.
+- 1-tap **Strip Tool Approvals (N)** filter button inside **Preview Before Sharing** (`findToolApprovalTurnIndices`) to remove boilerplate remote-task approval prompt pairs in one undoable click.
+- **3. Launch Earlier Handoff Block** option in the Handoff quick menu when a `[CLEAN-ROOM HANDOFF]` block exists in an earlier model turn after conversation continued.
+- Visible `v1.8.1` pill in the **Export Settings** header and tooltip, plus Spark tool/thinking step soft-nudge (`>= 80` steps) in the Handoff meter.
+
+### Changed
+- Split `src/core/11-handoff-and-share.js` into `11-export-and-share.js` and `11b-handoff-engine.js`, and moved SPA/boot lifecycle + version guard out of `14-toolbar-ui.js` into `15-boot-lifecycle.js` to stay comfortably under the 600-line module ceiling.
+- Widened desktop **Export Settings** (`>= 720px`) into a zero-scroll 2-column grid while keeping `390x844` mobile single-column with zero overflow.
+- Defaulted archive and Share Preview thinking panels to collapsed (`Expand Thinking`), auto-opening collapsed parent Gemini cards when clicking **Expand Thinking**.
+- Upgraded `.lmdx-elicitation-card` copy affordance to `Copy prompt ↳` -> `✓ Copied prompt` (stripping interactive prompt chrome cleanly in PDF exports) and added concise tooltip text to unlinked `.source-chip` spans with overflow-safe wrapping.
+- Disabled `HTML` / `Share` / `PDF` / `JSON` via `aria-disabled="true"` with an explanatory tooltip on empty `0`-turn `/app` home screens while keeping custom tooltips accessible on hover and focus.
+- Preserved live turn count, compact character count, and Spark step count inside the emerald **Handoff Ready** tooltip on both the toolbar and MV3 popup.
+- Updated Share helper text in **Export Settings** to mention **Preview Before Sharing** before uploading to `POST /api/share`.
+
+### Fixed
+- Fixed `isSourceChipElement` substring bug where `[class*="citation" i]` matched `"elicitation-item"`, demoting live Gemini `<elicitations>` pills into inert `.source-chip` spans.
+- Excluded tool-approval buttons (`Don't allow`, `Allow once`, `Allow for this chat`, `Always allow`, `Deny`, `Take over task`) from elicitation serialization and stripped dead approval buttons during HTML export.
+- Restricted emerald 1-click **Handoff Ready** strictly to `[CLEAN-ROOM HANDOFF]` blocks inside the latest model turn with no subsequent user turn.
+- Suppressed redundant `.turn-preview` tooltips on open archive/preview cards and dismissed all active tooltips immediately on `scroll` and `wheel`.
+
+## [v1.8.0] - 2026-12-30
+
+### Added
+- Live Share Preview modal (`src/core/10a-share-preview-styles.js` and `src/core/10b-share-preview-modal.js`) opened before any Share upload so users can delete individual cards, remove User + Gemini pairs in 1 click, batch-select with `Shift+Click` (`Remove Selected`, `Keep Only Selected`, `Clear Selection`), undo (`Ctrl/Cmd+Z`), restore all or individual removed cards, toggle Privacy Scrub and Thinking live, download the edited HTML locally, and upload only the kept cards with renumbered turn indices and Prompt Index links.
+- Bounded DOM-settle polling (up to 1800ms) and scroll-into-view expansion across Spark Task-mode, standard Chat-mode, and nested step disclosures with symmetric LIFO collapse restoration.
+- Structured `schemaVersion: "1.5"` session and per-turn metadata (`thoughtSteps`, `toolStepCount`, `thoughtStepCount`, `estimatedToolRounds`, `conversationId`, `routeKind`, `surfaceMode`, `modelLabel`, content counts, follow-up labels, and audit flags) embedded inside non-scrubbed standalone HTML archives as `<script type="application/json" id="gfse-session-telemetry">` (omitted automatically when Privacy Scrub is active).
+
+### Changed
+- `Share` now expands and extracts thinking steps into memory before opening the preview dialog so Thinking panels can be toggled live without re-scraping the page.
+- Local `HTML`, `JSON`, and `PDF` exports now display `thoughts stripped (Clean)` in the toolbar status when latched Privacy Scrub strips thinking panels.
+- Updated `tools/build.mjs` to remove older `dist/cleanroom-session-exporter-mv3-v*.zip` bundles during builds.
+
+### Fixed
+- Fixed standard thinking panels hardcoding `thoughtsStepCount: 0` instead of counting visible thought blocks and direct text nodes.
+- Replaced the blind 220ms sleep on Spark thinking blocks with content-mount and stability polling.
+
 ## [v1.7.2] - 2026-12-24
 
 ### Added

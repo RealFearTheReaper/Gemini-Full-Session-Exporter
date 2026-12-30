@@ -220,7 +220,7 @@
 
     const label = extractCleanUiText(btn);
     if (!label || label.length < 3 || label.length > 200) return false;
-    if (isKnownActionChromeLabel(label)) return false;
+    if (isKnownActionChromeLabel(label) || isToolApprovalLabel(label)) return false;
     return true;
   }
 
@@ -230,7 +230,7 @@
         lbl =>
           `<button type="button" class="lmdx-elicitation-card" data-copy-prompt data-tip="Copy follow-up prompt to clipboard">\n` +
           `<span class="lmdx-elicitation-text">${escapeHtml(lbl)}</span>\n` +
-          `<span class="lmdx-elicitation-arrow" aria-hidden="true">↳</span>\n` +
+          `<span class="lmdx-elicitation-arrow" aria-hidden="true">Copy prompt ↳</span>\n` +
           `</button>`
       )
       .join('\n');
@@ -256,7 +256,9 @@
     }
 
     const meta = `${tag} ${cls} ${testId}`;
-    const isExplicitElicitation = /\b(elicitation|elicitations|follow-up|followup|suggested-prompt|suggested-question|related-question)\b/i.test(meta);
+    const isExplicitElicitation =
+      /\b(elicitation|elicitations|follow-up|followup|suggested-prompt|suggested-question|related-question)\b/i.test(meta) ||
+      Boolean(node.querySelector && node.querySelector('elicitations, [class*="elicitation" i]'));
 
     if (!isExplicitElicitation) {
       if (queryAllDeep(node, 'p, ul, ol, table, pre, code-block, blockquote, figure, img, h1, h2, h3').length > 0) {
@@ -266,7 +268,11 @@
       return null;
     }
 
-    const rawBtns = filterOutNested(queryAllDeep(node, 'button, [role="button"]')).filter(isElicitationCardButton);
+    const allBtns = filterOutNested(queryAllDeep(node, 'button, [role="button"]'));
+    if (allBtns.filter(b => isToolApprovalLabel(extractCleanUiText(b))).length >= 2) {
+      return null;
+    }
+    const rawBtns = allBtns.filter(isElicitationCardButton);
     if (!rawBtns.length || rawBtns.length > 6) return null;
 
     const btnLabels = [];
@@ -328,6 +334,10 @@
         return `<span class="prose-checkbox${checked ? ' is-checked' : ''}" role="img" aria-label="${checked ? 'Checked' : 'Unchecked'}">${checked ? '☑' : '☐'}</span> `;
       }
       return '';
+    }
+
+    if (tag === 'button' || node.getAttribute('role') === 'button') {
+      if (isToolApprovalLabel(extractCleanUiText(node))) return '';
     }
 
     if (tag === 'button') {
@@ -471,6 +481,10 @@
 
     out = out.replace(
       /<div class="prose-line[^"]*">([^<]{4,180})<\/div>\s*<div class="lmdx-elicitations">\s*<div class="lmdx-elicitations-grid">/g,
+      '<div class="lmdx-elicitations">\n<div class="lmdx-elicitations-heading">$1</div>\n<div class="lmdx-elicitations-grid">'
+    );
+    out = out.replace(
+      /<p>(?:<(?:strong|b)>)?([^<]{4,180}\?)(?:<\/(?:strong|b)>)?<\/p>\s*<div class="lmdx-elicitations">\s*<div class="lmdx-elicitations-grid">/g,
       '<div class="lmdx-elicitations">\n<div class="lmdx-elicitations-heading">$1</div>\n<div class="lmdx-elicitations-grid">'
     );
     return out;

@@ -64,9 +64,15 @@
   function applyPrivacyScrub(session, prefs) {
     const rules = buildScrubRules(prefs.customRedactions);
     const counter = { redactions: 0 };
+    const stripThoughts = Boolean(prefs.scrubThinking);
 
-    const scrubbedTurns = session.turns.map(turn => {
-      const stripThoughts = Boolean(prefs.scrubThinking);
+    const scrubbedTurns = session.turns.map((turn, idx) => {
+      const scrubbedSteps = stripThoughts
+        ? []
+        : (turn.thoughtSteps || []).map(st => ({
+            ...st,
+            text: scrubText(st.text, rules, counter),
+          }));
       const nextTurn = {
         ...turn,
         html: scrubHtmlTextOnly(turn.html, rules, counter),
@@ -75,6 +81,11 @@
         thoughtsText: stripThoughts ? '' : scrubText(turn.thoughtsText, rules, counter),
         thoughtsTitle: stripThoughts ? '' : scrubText(turn.thoughtsTitle, rules, counter),
         thoughtsStepCount: stripThoughts ? 0 : turn.thoughtsStepCount,
+        toolStepCount: stripThoughts ? 0 : (turn.toolStepCount || 0),
+        thoughtStepCount: stripThoughts ? 0 : (turn.thoughtStepCount || 0),
+        estimatedToolRounds: stripThoughts ? 0 : (turn.estimatedToolRounds || 0),
+        thoughtSteps: scrubbedSteps,
+        elicitationLabels: (turn.elicitationLabels || []).map(lbl => scrubText(lbl, rules, counter)),
         files: (turn.files || []).map(f => ({
           name: scrubText(f.name, rules, counter),
           meta: f.meta,
@@ -84,21 +95,38 @@
           alt: scrubText(img.alt, rules, counter),
         })),
       };
+      if (typeof computeTurnAuditMetrics === 'function') {
+        Object.assign(nextTurn, computeTurnAuditMetrics(nextTurn, idx + 1));
+      }
       return nextTurn;
     });
 
+    const userTurns = scrubbedTurns.filter(t => t.role === 'user').length;
+    const modelTurns = scrubbedTurns.filter(t => t.role !== 'user').length;
     const thinkingPanels = scrubbedTurns.filter(t => Boolean(t.thoughtsText)).length;
+    const embeddedImages = scrubbedTurns.reduce(
+      (sum, t) => sum + ((t.images ? t.images.length : 0) + ((t.html || '').match(/<figure class="inline-figure">/g) || []).length),
+      0
+    );
+    const attachedFiles = scrubbedTurns.reduce((sum, t) => sum + (t.files ? t.files.length : 0), 0);
 
     return {
       session: {
         ...session,
         title: scrubText(session.title, rules, counter),
+        conversationId: '',
+        modelLabel: scrubText(session.modelLabel || '', rules, counter),
         sourceUrl: prefs.scrubTimestamps ? '[REDACTED_URL]' : session.sourceUrl,
-        exportedAt: prefs.scrubTimestamps ? session.exportedAt.slice(0, 10) : session.exportedAt,
+        exportedAt: prefs.scrubTimestamps ? String(session.exportedAt || '').slice(0, 10) : session.exportedAt,
         privacyScrubbed: true,
         stats: {
           ...session.stats,
+          totalTurns: scrubbedTurns.length,
+          userTurns,
+          modelTurns,
           thinkingPanels,
+          embeddedImages,
+          attachedFiles,
         },
         turns: scrubbedTurns,
       },

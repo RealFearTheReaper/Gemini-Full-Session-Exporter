@@ -81,9 +81,9 @@ function buildArchiveHtmlFixture() {
             `<div class="lmdx-timeline-item" role="listitem"><div class="lmdx-timeline-rail" aria-hidden="true"><span class="lmdx-timeline-dot"></span></div><div class="lmdx-timeline-content"><div class="lmdx-timeline-title">AI infrastructure expansion</div><div class="lmdx-timeline-time">2025-2026</div><div class="lmdx-timeline-body"><p>Nebius signs multi-billion-dollar GPU cluster contracts across Europe and North America.</p></div></div></div>` +
             `</div>` +
             `<div class="lmdx-elicitations"><div class="lmdx-elicitations-heading">Want to dig deeper into any part of this story?</div><div class="lmdx-elicitations-grid">` +
-            `<button type="button" class="lmdx-elicitation-card" data-copy-prompt data-tip="Copy follow-up prompt to clipboard"><span class="lmdx-elicitation-text">How the Yandex-Nebius split worked</span><span class="lmdx-elicitation-arrow" aria-hidden="true">↳</span></button>` +
-            `<button type="button" class="lmdx-elicitation-card" data-copy-prompt data-tip="Copy follow-up prompt to clipboard"><span class="lmdx-elicitation-text">Nebius Microsoft and Meta AI deals</span><span class="lmdx-elicitation-arrow" aria-hidden="true">↳</span></button>` +
-            `<button type="button" class="lmdx-elicitation-card" data-copy-prompt data-tip="Copy follow-up prompt to clipboard"><span class="lmdx-elicitation-text">What happened to Russian Yandex</span><span class="lmdx-elicitation-arrow" aria-hidden="true">↳</span></button>` +
+            `<button type="button" class="lmdx-elicitation-card" data-copy-prompt data-tip="Copy follow-up prompt to clipboard"><span class="lmdx-elicitation-text">How the Yandex-Nebius split worked</span><span class="lmdx-elicitation-arrow" aria-hidden="true">Copy prompt ↳</span></button>` +
+            `<button type="button" class="lmdx-elicitation-card" data-copy-prompt data-tip="Copy follow-up prompt to clipboard"><span class="lmdx-elicitation-text">Nebius Microsoft and Meta AI deals</span><span class="lmdx-elicitation-arrow" aria-hidden="true">Copy prompt ↳</span></button>` +
+            `<button type="button" class="lmdx-elicitation-card" data-copy-prompt data-tip="Copy follow-up prompt to clipboard"><span class="lmdx-elicitation-text">What happened to Russian Yandex</span><span class="lmdx-elicitation-arrow" aria-hidden="true">Copy prompt ↳</span></button>` +
             `</div></div>`
           : `<p>Response #${i + 1}: Verified dark-first typography, wrapping rules, and zero horizontal overflow.</p><div class="code-card"><div class="code-card-head"><span class="code-lang">text</span><button type="button" class="copy-code-btn" data-copy-code data-tip="Copy code block to clipboard">Copy</button></div><pre><code class="language-text">${longToken}</code></pre></div>`),
       plainText: isUser ? `Turn #${i + 1}: Inspect ${longToken}` : `Response #${i + 1}: Verified layout.`,
@@ -116,11 +116,15 @@ function buildArchiveHtmlFixture() {
 function buildGeminiHostHtml(useMv3Content = false) {
   const longToken = 'C:\\workspace\\archives\\' + 'deep_nested_folder_'.repeat(8) + 'report.html';
   const blocks = [];
-  for (let i = 0; i < 105; i++) {
-    if (i % 2 === 0) {
+  for (let i = 0; i < 106; i++) {
+    if (i === 3) {
+      blocks.push(`<model-response><message-content><p>Let Gemini run this task on a remote computer with network access?</p></message-content></model-response>`);
+    } else if (i === 4) {
+      blocks.push(`<user-query><div class="query-text"><p>Allow for this chat</p></div></user-query>`);
+    } else if (i % 2 === 0) {
       blocks.push(`<user-query><div class="query-text"><p>Prompt #${i + 1}: Analyze ${longToken}</p></div></user-query>`);
     } else {
-      const handoff = i === 103
+      const handoff = i === 105
         ? `<pre><code>[CLEAN-ROOM HANDOFF]\nObjective: Finish dual-build MV3 audit cleanly.\nVerified State: All unit tests green and icons generated.\nImmediate Next Action: Run screenshot critique.</code></pre>`
         : '';
       blocks.push(
@@ -135,6 +139,37 @@ function buildGeminiHostHtml(useMv3Content = false) {
     }
   }
   const scriptSrc = useMv3Content ? '/content.js' : '/userscript.js';
+  const thoughtToggleScript = `<script>
+    document.addEventListener('click', e => {
+      const btn = e.target && e.target.closest ? e.target.closest('button[data-test-id="thoughts-header-button"]') : null;
+      if (!btn) return;
+      const box = btn.closest('model-thoughts');
+      if (!box) return;
+      const opening = btn.getAttribute('aria-expanded') !== 'true';
+      btn.setAttribute('aria-expanded', opening ? 'true' : 'false');
+      let tc = box.querySelector('thought-content');
+      if (opening && !tc) {
+        tc = document.createElement('thought-content');
+        const p = document.createElement('p');
+        p.textContent = 'Analyzed constraints and checked verification steps.';
+        tc.appendChild(p);
+        box.appendChild(tc);
+      } else if (!opening && tc) {
+        tc.remove();
+      }
+    });
+  </script>`;
+  const mockUserscript = !useMv3Content ? `<script>
+    window.__gmShareUploads = [];
+    window.GM_xmlhttpRequest = opts => {
+      if (opts.method === 'POST') {
+        window.__gmShareUploads.push({ url: opts.url, headers: opts.headers, data: opts.data });
+        setTimeout(() => opts.onload?.({ status: 200, responseText: JSON.stringify({ url: 'https://share.example.com/s/demo123' }) }), 20);
+      } else {
+        setTimeout(() => opts.onerror?.(), 10);
+      }
+    };
+  </script>` : '';
   const mockChrome = useMv3Content ? `<script>
     const __store = {};
     window.chrome = {
@@ -161,7 +196,8 @@ function buildGeminiHostHtml(useMv3Content = false) {
 <body>
   <main id="chat">${blocks.join('\n')}</main>
   <rich-textarea><div class="ql-editor" contenteditable="true" role="textbox" aria-label="Enter a prompt"></div></rich-textarea>
-  ${mockChrome}
+  ${thoughtToggleScript}
+  ${mockUserscript}${mockChrome}
   <script src="${scriptSrc}"></script>
 </body>
 </html>`;
@@ -169,6 +205,37 @@ function buildGeminiHostHtml(useMv3Content = false) {
 
 function buildGeminiScheduledHtml(useMv3Content = false) {
   const scriptSrc = useMv3Content ? '/content.js' : '/userscript.js';
+  const thoughtToggleScript = `<script>
+    document.addEventListener('click', e => {
+      const btn = e.target && e.target.closest ? e.target.closest('button[data-test-id="thoughts-header-button"]') : null;
+      if (!btn) return;
+      const box = btn.closest('model-thoughts');
+      if (!box) return;
+      const opening = btn.getAttribute('aria-expanded') !== 'true';
+      btn.setAttribute('aria-expanded', opening ? 'true' : 'false');
+      let tc = box.querySelector('thought-content');
+      if (opening && !tc) {
+        tc = document.createElement('thought-content');
+        const p = document.createElement('p');
+        p.textContent = 'Analyzed constraints and checked verification steps.';
+        tc.appendChild(p);
+        box.appendChild(tc);
+      } else if (!opening && tc) {
+        tc.remove();
+      }
+    });
+  </script>`;
+  const mockUserscript = !useMv3Content ? `<script>
+    window.__gmShareUploads = [];
+    window.GM_xmlhttpRequest = opts => {
+      if (opts.method === 'POST') {
+        window.__gmShareUploads.push({ url: opts.url, headers: opts.headers, data: opts.data });
+        setTimeout(() => opts.onload?.({ status: 200, responseText: JSON.stringify({ url: 'https://share.example.com/s/demo123' }) }), 20);
+      } else {
+        setTimeout(() => opts.onerror?.(), 10);
+      }
+    };
+  </script>` : '';
   const mockChrome = useMv3Content ? `<script>
     const __store = {};
     window.chrome = {
@@ -191,7 +258,8 @@ function buildGeminiScheduledHtml(useMv3Content = false) {
 </head>
 <body>
   <main id="chat"><h1>Scheduled Actions</h1><p>No active conversation yet.</p></main>
-  ${mockChrome}
+  ${thoughtToggleScript}
+  ${mockUserscript}${mockChrome}
   <script src="${scriptSrc}"></script>
 </body>
 </html>`;
@@ -236,10 +304,16 @@ function startFixtureServer(archiveHtml) {
   const server = http.createServer((req, res) => {
     const urlPath = (req.url || '/').split('?')[0];
     if (urlPath === '/app') {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': "require-trusted-types-for 'script'",
+      });
       res.end(buildGeminiHostHtml(false));
     } else if (urlPath === '/app-mv3') {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': "require-trusted-types-for 'script'",
+      });
       res.end(buildGeminiHostHtml(true));
     } else if (urlPath === '/scheduled') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -325,10 +399,10 @@ class CdpClient {
     }
     return res.result?.value;
   }
-  async realClick(x, y) {
-    await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
-    await this.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
-    await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+  async realClick(x, y, modifiers = 0) {
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, modifiers });
+    await this.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1, modifiers });
+    await this.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1, modifiers });
   }
   async hoverAt(x, y) {
     await this.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
@@ -412,6 +486,11 @@ async function runAudit(outDir) {
     await cdp.connect();
     await cdp.send('Page.enable');
     await cdp.send('Runtime.enable');
+    const pageErrors = [];
+    cdp.on('Runtime.exceptionThrown', p => pageErrors.push(p?.exceptionDetails?.exception?.description || p?.exceptionDetails?.text || 'exception'));
+    cdp.on('Runtime.consoleAPICalled', p => {
+      if (p?.type === 'error') pageErrors.push((p.args || []).map(a => a.value || a.description || '').join(' '));
+    });
 
     // --- 1. Host Gemini DOM + Userscript (1280x900) ---
     await setViewport(cdp, 1280, 900, false);
@@ -450,6 +529,7 @@ async function runAudit(outDir) {
         tiny,
         nativeTitles,
         handoffState: sr.querySelector('.btn-handoff')?.dataset.state,
+        handoffTip: sr.querySelector('.btn-handoff')?.getAttribute('data-tip') || '',
       };
     })()`);
     assertOk(toolbarDesk.willChangeRest !== 'transform', 'will-change must not be transform at rest');
@@ -460,6 +540,7 @@ async function runAudit(outDir) {
     assertOk(toolbarDesk.tiny.length === 0, `desktop buttons < 24px: ${toolbarDesk.tiny.join(', ')}`);
     assertOk(toolbarDesk.nativeTitles === 0, `found ${toolbarDesk.nativeTitles} native title= attributes`);
     assertOk(toolbarDesk.handoffState === 'ready', `expected Handoff Ready state, got ${toolbarDesk.handoffState}`);
+    assertOk(toolbarDesk.handoffTip.includes('53 turns') && /~\d+(\.\d+)?k chars/.test(toolbarDesk.handoffTip), `F-05 Handoff Ready tooltip missing live metrics: ${toolbarDesk.handoffTip}`);
 
     await cdp.evalExpr(`window.scrollTo(0, document.body.scrollHeight)`);
     await cdp.hoverAt(0, 0);
@@ -493,10 +574,309 @@ async function runAudit(outDir) {
       const sr = document.getElementById('vm-gemini-full-export-bar').shadowRoot;
       const p = sr.querySelector('.popover[aria-label="Export settings"]');
       const r = p.getBoundingClientRect();
-      return { open: p.classList.contains('open'), inBounds: r.left >= 0 && r.top >= 0 && r.right <= window.innerWidth && r.bottom <= window.innerHeight };
+      const verTxt = p.querySelector('.pop-ver')?.textContent || '';
+      const gridCols = getComputedStyle(p.querySelector('.pop-grid')).gridTemplateColumns;
+      return {
+        open: p.classList.contains('open'),
+        inBounds: r.left >= 0 && r.top >= 0 && r.right <= window.innerWidth && r.bottom <= window.innerHeight,
+        verTxt,
+        noVScroll: p.scrollHeight <= p.clientHeight + 1,
+        scrollH: p.scrollHeight,
+        clientH: p.clientHeight,
+        gridCols,
+      };
     })()`);
     assertOk(popOpen.open && popOpen.inBounds, 'settings popover failed to open within viewport');
+    assertOk(popOpen.verTxt === 'v1.8.1', `F-01 expected .pop-ver v1.8.1, got ${popOpen.verTxt}`);
+    assertOk(popOpen.noVScroll, `F-08 desktop Export Settings must fit without vertical scrollbar: ${JSON.stringify(popOpen)}`);
     await saveShot(cdp, outDir, 'toolbar_1280x900_settings_open');
+    await cdp.pressKey('Escape');
+
+    // --- 1B. Live Share Preview Modal (Trusted Types CSP, 1280x900 + 390x844) ---
+    await cdp.realClick(cleanRect.x, cleanRect.y); // Turn Clean OFF before Share so initial preview shows full thinking
+    await cdp.realClick(settingsRect.x, settingsRect.y);
+    await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-full-export-bar').shadowRoot;
+      const urlInp = sr.getElementById('vm-share-endpoint');
+      const tokInp = sr.getElementById('vm-share-token');
+      urlInp.value = 'https://share.example.com';
+      urlInp.dispatchEvent(new Event('input', { bubbles: true }));
+      tokInp.value = 'demo-tok-123';
+      tokInp.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await cdp.pressKey('Escape');
+    const shareRect = await cdp.evalExpr(`(() => {
+      const r = document.getElementById('vm-gemini-full-export-bar').shadowRoot.querySelector('button[aria-label="Upload HTML and copy share link"]').getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await cdp.realClick(shareRect.x, shareRect.y);
+    let modalReady = false;
+    const modalDeadline = Date.now() + 25000;
+    while (Date.now() < modalDeadline) {
+      modalReady = await cdp.evalExpr(`Boolean(document.getElementById('vm-gemini-share-preview-host')?.shadowRoot?.querySelector('.spm-dialog'))`);
+      if (modalReady) break;
+      await cdp.evalExpr(`new Promise(r => setTimeout(r, 120))`);
+    }
+    assertOk(modalReady, `Live Share Preview modal did not open under Trusted Types CSP | errors=${pageErrors.join(' ; ')}`);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 200))`);
+
+    const spmDesk = await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-share-preview-host').shadowRoot;
+      const dlg = sr.querySelector('.spm-dialog');
+      const tip = sr.getElementById('spmTooltip');
+      const cards = sr.querySelectorAll('.spm-card').length;
+      const nativeTitles = sr.querySelectorAll('[title]').length;
+      const hitFails = [];
+      const btns = Array.from(dlg.querySelectorAll('.spm-header button, .spm-footer button')).filter(b => b.offsetParent !== null);
+      for (const b of btns) {
+        const r = b.getBoundingClientRect();
+        const hit = sr.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        if (hit !== b && !b.contains(hit)) hitFails.push(b.textContent);
+      }
+      const dlgRect = dlg.getBoundingClientRect();
+      return {
+        uploadsBefore: window.__gmShareUploads.length,
+        cards,
+        nativeTitles,
+        tipPE: getComputedStyle(tip).pointerEvents,
+        hitFails,
+        overflowX: document.documentElement.scrollWidth - window.innerWidth,
+        dlgInBounds: dlgRect.left >= 0 && dlgRect.right <= window.innerWidth && dlgRect.top >= 0 && dlgRect.bottom <= window.innerHeight,
+        kpiText: sr.querySelector('.spm-kpis').textContent,
+      };
+    })()`);
+    assertOk(spmDesk.uploadsBefore === 0, 'Share uploaded before user clicked Upload & Copy Link');
+    assertOk(spmDesk.cards === 106, `expected 106 preview cards, got ${spmDesk.cards}`);
+    assertOk(spmDesk.nativeTitles === 0, `Share Preview modal has ${spmDesk.nativeTitles} native title= attributes`);
+    assertOk(spmDesk.tipPE === 'none', 'closed #spmTooltip must be pointer-events: none');
+    assertOk(spmDesk.hitFails.length === 0, `Share Preview modal hit-test fails: ${spmDesk.hitFails.join(', ')}`);
+    assertOk(spmDesk.overflowX <= 0 && spmDesk.dlgInBounds, `Share Preview desktop overflow/bounds fail: ${JSON.stringify(spmDesk)}`);
+    await saveShot(cdp, outDir, 'share_preview_1280x900_normal');
+
+    // F-03: Strip Tool Approvals (2) one-tap button removes both approval turns and Undo restores them
+    const stripBtnInfo = await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-share-preview-host').shadowRoot;
+      const btn = Array.from(sr.querySelectorAll('.spm-controls-row button')).find(b => b.textContent.startsWith('Strip Tool Approvals'));
+      if (!btn || btn.offsetParent === null) return null;
+      const r = btn.getBoundingClientRect();
+      return { text: btn.textContent, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    assertOk(stripBtnInfo && stripBtnInfo.text === 'Strip Tool Approvals (2)', `F-03 expected Strip Tool Approvals (2), got ${JSON.stringify(stripBtnInfo)}`);
+    await cdp.realClick(stripBtnInfo.x, stripBtnInfo.y);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 120))`);
+    const afterStrip = await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-share-preview-host').shadowRoot;
+      const btn = Array.from(sr.querySelectorAll('.spm-controls-row button')).find(b => b.textContent.startsWith('Strip Tool Approvals'));
+      return { cards: sr.querySelectorAll('.spm-card').length, btnVisible: Boolean(btn && btn.offsetParent !== null) };
+    })()`);
+    assertOk(afterStrip.cards === 104 && !afterStrip.btnVisible, `F-03 expected 104 cards and hidden strip button, got ${JSON.stringify(afterStrip)}`);
+    const undoStripPt = await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-share-preview-host').shadowRoot;
+      const r = Array.from(sr.querySelectorAll('.spm-controls-row button')).find(b => b.textContent === 'Undo').getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await cdp.realClick(undoStripPt.x, undoStripPt.y);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 120))`);
+    const afterUndoStrip = await cdp.evalExpr(`document.getElementById('vm-gemini-share-preview-host').shadowRoot.querySelectorAll('.spm-card').length`);
+    assertOk(afterUndoStrip === 106, `F-03 expected 106 cards after Undo, got ${afterUndoStrip}`);
+
+    // Gate 4 tooltip check inside modal
+    const spmScrubRect = await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-share-preview-host').shadowRoot;
+      const r = sr.querySelector('.spm-safe').getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await cdp.hoverAt(spmScrubRect.x, spmScrubRect.y);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 340))`);
+    const spmTipOpen = await cdp.evalExpr(`document.getElementById('vm-gemini-share-preview-host').shadowRoot.getElementById('spmTooltip').classList.contains('open')`);
+    assertOk(spmTipOpen, 'Share Preview tooltip did not open on hover');
+    await cdp.pressKey('Escape');
+    const spmStillOpen = await cdp.evalExpr(`Boolean(document.getElementById('vm-gemini-share-preview-host'))`);
+    assertOk(spmStillOpen, 'Escape closed modal instead of open tooltip first');
+
+    // Delete card #1 (User), Remove Pair on next User card, then Shift+Click 3 cards to reveal batch bar
+    const delFirst = await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-share-preview-host').shadowRoot;
+      const r = sr.querySelector('.spm-card .spm-btn-danger').getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await cdp.realClick(delFirst.x, delFirst.y);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 120))`);
+    const afterDel1 = await cdp.evalExpr(`document.getElementById('vm-gemini-share-preview-host').shadowRoot.querySelectorAll('.spm-card').length`);
+    assertOk(afterDel1 === 105, `expected 105 cards after deleting 1, got ${afterDel1}`);
+
+    const removePairPt = await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-share-preview-host').shadowRoot;
+      const btn = Array.from(sr.querySelectorAll('.spm-card-actions button')).find(b => b.textContent === 'Remove Pair');
+      btn.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const r = btn.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await cdp.realClick(removePairPt.x, removePairPt.y);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 120))`);
+    const afterPair = await cdp.evalExpr(`document.getElementById('vm-gemini-share-preview-host').shadowRoot.querySelectorAll('.spm-card').length`);
+    assertOk(afterPair === 103, `expected 103 cards after Remove Pair, got ${afterPair}`);
+
+    // Shift+Click range select (checkbox 0 -> Shift+Click checkbox 2 => 3 selected)
+    const cbPts = await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-share-preview-host').shadowRoot;
+      const cbs = Array.from(sr.querySelectorAll('.spm-card-check')).slice(0, 3);
+      cbs[0].scrollIntoView({ block: 'center', behavior: 'instant' });
+      return cbs.map(el => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+    })()`);
+    await cdp.realClick(cbPts[0].x, cbPts[0].y, 0);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 100))`);
+    const cb2Pt = await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-share-preview-host').shadowRoot;
+      const el = Array.from(sr.querySelectorAll('.spm-card-check'))[2];
+      el.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const r = el.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await cdp.realClick(cb2Pt.x, cb2Pt.y, 8); // Shift modifier = 8
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 120))`);
+    const batchText = await cdp.evalExpr(`document.getElementById('vm-gemini-share-preview-host').shadowRoot.querySelector('.spm-batch-bar').textContent`);
+    assertOk(batchText.includes('3 selected'), `expected 3 selected in batch bar, got ${batchText}`);
+    await cdp.hoverAt(0, 0);
+    await saveShot(cdp, outDir, 'share_preview_1280x900_batch_pruned');
+
+    // Mobile 390x844 coarse-pointer audit of live Share Preview Modal (batch bar open + normal)
+    await setViewport(cdp, 390, 844, true);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 150))`);
+    const spmMob = await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-share-preview-host').shadowRoot;
+      const dlg = sr.querySelector('.spm-dialog');
+      const btns = Array.from(dlg.querySelectorAll('button')).filter(b => b.offsetParent !== null && !b.classList.contains('copy-code-btn'));
+      const tiny = [];
+      for (const b of btns.slice(0, 20)) {
+        const r = b.getBoundingClientRect();
+        if (r.height < 43.5 || r.width < 43.5) tiny.push(b.textContent + ':' + Math.round(r.width) + 'x' + Math.round(r.height));
+      }
+      const kpiR = sr.querySelector('.spm-kpis').getBoundingClientRect();
+      const scrubR = sr.querySelector('.spm-safe').getBoundingClientRect();
+      const controlsOverlap = kpiR.right > scrubR.left + 1;
+      return { overflowX: document.documentElement.scrollWidth - window.innerWidth, dlgOverflowX: dlg.scrollWidth - dlg.clientWidth, tiny, controlsOverlap, kpiRight: Math.round(kpiR.right), scrubLeft: Math.round(scrubR.left) };
+    })()`);
+    assertOk(spmMob.overflowX <= 0 && spmMob.dlgOverflowX <= 1, `Share Preview mobile overflow: ${JSON.stringify(spmMob)}`);
+    assertOk(!spmMob.controlsOverlap, `Share Preview mobile KPI/scrub overlapped: ${JSON.stringify(spmMob)}`);
+    assertOk(spmMob.tiny.length === 0, `Share Preview mobile buttons < 44x44: ${spmMob.tiny.join(', ')}`);
+    const mobToolbarHiddenAndFooterHit = await cdp.evalExpr(`(() => {
+      const tb = document.getElementById('vm-gemini-full-export-bar');
+      const sr = document.getElementById('vm-gemini-share-preview-host').shadowRoot;
+      const up = Array.from(sr.querySelectorAll('.spm-footer button')).find(b => b.textContent.startsWith('Upload'));
+      const r = up.getBoundingClientRect();
+      const docHit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      const srHit = sr.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return {
+        tbVis: getComputedStyle(tb).visibility,
+        tbPE: getComputedStyle(tb).pointerEvents,
+        docHitId: docHit ? docHit.id : '',
+        upHitOk: srHit === up || up.contains(srHit),
+      };
+    })()`);
+    assertOk(
+      mobToolbarHiddenAndFooterHit.tbVis === 'hidden' &&
+      mobToolbarHiddenAndFooterHit.tbPE === 'none' &&
+      mobToolbarHiddenAndFooterHit.docHitId !== 'vm-gemini-full-export-bar' &&
+      mobToolbarHiddenAndFooterHit.upHitOk,
+      `Toolbar intercepted mobile Share Preview footer: ${JSON.stringify(mobToolbarHiddenAndFooterHit)}`
+    );
+    await saveShot(cdp, outDir, 'share_preview_390x844_batch_pruned');
+
+    // Clear selection on mobile and capture normal mobile state
+    const clearMobPt = await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-share-preview-host').shadowRoot;
+      const btn = Array.from(sr.querySelectorAll('.spm-batch-bar button')).find(b => b.textContent === 'Clear Selection');
+      const r = btn.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await cdp.realClick(clearMobPt.x, clearMobPt.y);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 120))`);
+    await saveShot(cdp, outDir, 'share_preview_390x844_normal');
+
+    // Switch back to 1280x900 desktop: Undo -> Keep Only 1 -> Delete to empty disabled -> Restore All -> Delete Pair #1 -> Upload
+    await setViewport(cdp, 1280, 900, false);
+    const undoPt = await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-share-preview-host').shadowRoot;
+      const btn = Array.from(sr.querySelectorAll('.spm-controls-row button')).find(b => b.textContent === 'Undo');
+      const r = btn.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await cdp.realClick(undoPt.x, undoPt.y);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 100))`);
+    const afterUndo = await cdp.evalExpr(`document.getElementById('vm-gemini-share-preview-host').shadowRoot.querySelectorAll('.spm-card').length`);
+    assertOk(afterUndo === 105, `expected 105 cards after Undo, got ${afterUndo}`);
+
+    // Reversible Privacy Scrub & Thinking toggles
+    await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-share-preview-host').shadowRoot;
+      sr.querySelector('.spm-safe').click();
+      sr.querySelector('.spm-think').click();
+    })()`);
+    const toggledTxt = await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-share-preview-host').shadowRoot;
+      return sr.querySelector('.spm-safe').textContent + '|' + sr.querySelector('.spm-think').textContent;
+    })()`);
+    assertOk(toggledTxt === 'Privacy Scrub: On|Thinking: Stripped', `unexpected toggle state: ${toggledTxt}`);
+    await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-share-preview-host').shadowRoot;
+      sr.querySelector('.spm-safe').click();
+      sr.querySelector('.spm-think').click();
+    })()`);
+
+    // Reach 0-card empty state (select 1 card -> Keep Only Selected -> Delete it)
+    const keepZeroRes = await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-share-preview-host').shadowRoot;
+      sr.querySelector('.spm-card-check').click();
+      Array.from(sr.querySelectorAll('.spm-batch-bar button')).find(b => b.textContent === 'Keep Only Selected').click();
+      sr.querySelector('.spm-card .spm-btn-danger').click();
+      const up = Array.from(sr.querySelectorAll('.spm-footer button')).find(b => b.textContent.startsWith('Upload'));
+      return { cards: sr.querySelectorAll('.spm-card').length, ariaDisabled: up.getAttribute('aria-disabled'), tip: up.getAttribute('data-tip') };
+    })()`);
+    assertOk(keepZeroRes.cards === 0 && keepZeroRes.ariaDisabled === 'true' && keepZeroRes.tip.includes('Keep at least 1 card'), `empty state check failed: ${JSON.stringify(keepZeroRes)}`);
+    await saveShot(cdp, outDir, 'share_preview_1280x900_empty_disabled');
+
+    // Click disabled upload CTA -> assert 0 uploads
+    const upDisabledPt = await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-share-preview-host').shadowRoot;
+      const r = Array.from(sr.querySelectorAll('.spm-footer button')).find(b => b.textContent.startsWith('Upload')).getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await cdp.realClick(upDisabledPt.x, upDisabledPt.y);
+    const uploadsAfterDisabled = await cdp.evalExpr(`window.__gmShareUploads.length`);
+    assertOk(uploadsAfterDisabled === 0, 'aria-disabled Upload button must not upload');
+
+    // Restore All -> Remove Pair #1 (Prompt #1 + Reply #2) -> Upload & Copy Link
+    await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-share-preview-host').shadowRoot;
+      Array.from(sr.querySelectorAll('.spm-empty-actions button')).find(b => b.textContent.startsWith('Restore All')).click();
+      Array.from(sr.querySelectorAll('.spm-card-actions button')).find(b => b.textContent === 'Remove Pair').click();
+    })()`);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 120))`);
+    const uploadPt = await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-share-preview-host').shadowRoot;
+      const r = Array.from(sr.querySelectorAll('.spm-footer button')).find(b => b.textContent.startsWith('Upload')).getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await cdp.realClick(uploadPt.x, uploadPt.y);
+    let uploadDone = false;
+    const upDeadline = Date.now() + 3000;
+    while (Date.now() < upDeadline) {
+      uploadDone = await cdp.evalExpr(`window.__gmShareUploads.length === 1`);
+      if (uploadDone) break;
+      await cdp.evalExpr(`new Promise(r => setTimeout(r, 80))`);
+    }
+    assertOk(uploadDone, 'Upload & Copy Link did not invoke GM_xmlhttpRequest POST');
+    const uploadedPayloadCheck = await cdp.evalExpr(`(() => {
+      const html = window.__gmShareUploads[0].data;
+      return {
+        hasPrompt1: html.includes('Prompt #1:'),
+        hasPrompt3: html.includes('Prompt #3:'),
+        hasTelemetry: html.includes('id="gfse-session-telemetry"'),
+        renumberedFirst: html.includes('<span class="turn-index">#1</span>'),
+      };
+    })()`);
+    assertOk(!uploadedPayloadCheck.hasPrompt1 && uploadedPayloadCheck.hasPrompt3 && uploadedPayloadCheck.hasTelemetry && uploadedPayloadCheck.renumberedFirst, `uploaded HTML curation failed: ${JSON.stringify(uploadedPayloadCheck)}`);
     await cdp.pressKey('Escape');
 
     // --- 2. Mobile Coarse Pointer (390x844) ---
@@ -525,6 +905,54 @@ async function runAudit(outDir) {
     assertOk(toolbarMob.barRightClip <= 1, `mobile toolbar clipped right edge by ${toolbarMob.barRightClip}px`);
     assertOk(!toolbarMob.coarse || toolbarMob.undersized.length === 0, `mobile coarse buttons < 44x44: ${toolbarMob.undersized.join(', ')}`);
     await saveShot(cdp, outDir, 'toolbar_390x844_rest');
+
+    // F-08: Mobile 390x844 Export Settings collapses to 1 column with 0 horizontal overflow and >= 44x44 targets
+    const mobSetPt = await cdp.evalExpr(`(() => {
+      const r = document.getElementById('vm-gemini-full-export-bar').shadowRoot.querySelector('button[aria-label="Open export settings"]').getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await cdp.realClick(mobSetPt.x, mobSetPt.y);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 220))`);
+    const mobPopCheck = await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-full-export-bar').shadowRoot;
+      const p = sr.querySelector('.popover[aria-label="Export settings"]');
+      const bRect = sr.querySelector('.bar').getBoundingClientRect();
+      const g = p.querySelector('.pop-grid');
+      const r = p.getBoundingClientRect();
+      const btns = Array.from(p.querySelectorAll('button')).filter(b => b.offsetParent !== null);
+      const tiny = btns.filter(b => { const br = b.getBoundingClientRect(); return br.height < 43.5 || br.width < 43.5; }).map(b => b.textContent);
+      const noBarOverlap = r.bottom <= bRect.top + 1 || r.top >= bRect.bottom - 1;
+      return {
+        open: p.classList.contains('open'),
+        display: getComputedStyle(g).display,
+        overflowX: p.scrollWidth - p.clientWidth,
+        inBounds: r.left >= -1 && r.right <= window.innerWidth + 1 && r.top >= -1,
+        noBarOverlap,
+        popBottom: Math.round(r.bottom),
+        barTop: Math.round(bRect.top),
+        tiny,
+      };
+    })()`);
+    assertOk(mobPopCheck.open && mobPopCheck.display === 'flex' && mobPopCheck.overflowX <= 1 && mobPopCheck.inBounds && mobPopCheck.noBarOverlap && mobPopCheck.tiny.length === 0, `F-08 mobile settings failed: ${JSON.stringify(mobPopCheck)}`);
+    await saveShot(cdp, outDir, 'toolbar_390x844_settings_open');
+    await cdp.pressKey('Escape');
+
+    // F-05: Empty /app home screen (0 turns) sets aria-disabled="true" with explanatory tooltip
+    await setViewport(cdp, 1280, 900, false);
+    await cdp.evalExpr(`(() => {
+      history.pushState({}, '', '/app');
+      document.getElementById('chat').replaceChildren();
+    })()`);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 220))`);
+    const emptyAppCheck = await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-full-export-bar').shadowRoot;
+      const labels = ['Export full session as offline HTML', 'Upload HTML and copy share link', 'Export full session as PDF', 'Export full session as JSON'];
+      return labels.map(l => {
+        const b = sr.querySelector('button[aria-label="' + l + '"]');
+        return { l, ad: b?.getAttribute('aria-disabled'), tip: b?.getAttribute('data-tip') || '' };
+      });
+    })()`);
+    assertOk(emptyAppCheck.every(x => x.ad === 'true' && x.tip.includes('Open or start a Gemini conversation')), `F-05 empty /app aria-disabled failed: ${JSON.stringify(emptyAppCheck)}`);
 
     // --- 3. MV3 Content Script smoke mount ---
     await setViewport(cdp, 1280, 900, false);
@@ -738,6 +1166,89 @@ async function runAudit(outDir) {
     assertOk(richAudit.termHitOk, 'expansion-term failed elementFromPoint hit-test');
     assertOk(richAudit.centeredOk, 'inline-figure img failed natural centered sizing');
     assertOk(richAudit.cardHitOk && richAudit.cardHeight >= 60, 'lmdx-elicitation-card failed hit-test or min-height');
+
+    // F-04: Clicking .lmdx-elicitation-card updates badge to "✓ Copied prompt"
+    const elicitPt = await cdp.evalExpr(`(() => {
+      const card = document.querySelector('.lmdx-elicitation-card');
+      card.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const r = card.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await cdp.realClick(elicitPt.x, elicitPt.y);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 120))`);
+    const elicitBadge = await cdp.evalExpr(`(() => {
+      const c = document.querySelector('.lmdx-elicitation-card');
+      return { copied: c.classList.contains('is-copied'), text: c.querySelector('.lmdx-elicitation-arrow')?.textContent || '' };
+    })()`);
+    assertOk(elicitBadge.text.includes('Copied prompt') || elicitBadge.text.includes('Copy failed'), `F-04 elicitation badge did not update on click: ${JSON.stringify(elicitBadge)}`);
+
+    // F-06: Open-card .turn-preview suppresses tooltip; collapsed-card shows it; wheel dismisses immediately
+    const openPreviewHover = await cdp.evalExpr(`(() => {
+      const prev = document.querySelector('details.turn[open] .turn-preview[data-tip]');
+      if (!prev) return null;
+      prev.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const r = prev.getBoundingClientRect();
+      return { x: r.left + Math.min(40, r.width / 2), y: r.top + r.height / 2, id: prev.closest('details.turn').id };
+    })()`);
+    assertOk(Boolean(openPreviewHover), 'F-06 expected at least one .turn-preview[data-tip] in archive fixture');
+    await cdp.hoverAt(openPreviewHover.x, openPreviewHover.y);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 340))`);
+    const tipOnOpenCard = await cdp.evalExpr(`document.getElementById('uiTooltip').classList.contains('open')`);
+    assertOk(!tipOnOpenCard, 'F-06 .turn-preview must NOT open tooltip when its card is open');
+
+    await cdp.evalExpr(`(() => {
+      document.getElementById('${openPreviewHover.id}').open = false;
+    })()`);
+    await cdp.hoverAt(0, 0);
+    await cdp.evalExpr(`new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+    const colPreviewPt = await cdp.evalExpr(`(() => {
+      const prev = document.querySelector('#${openPreviewHover.id} .turn-preview[data-tip]');
+      prev.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const r = prev.getBoundingClientRect();
+      return { x: r.left + Math.min(40, r.width / 2), y: r.top + r.height / 2 };
+    })()`);
+    await cdp.hoverAt(colPreviewPt.x, colPreviewPt.y);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 340))`);
+    const tipOnCollapsed = await cdp.evalExpr(`document.getElementById('uiTooltip').classList.contains('open')`);
+    assertOk(tipOnCollapsed, 'F-06 .turn-preview MUST open tooltip when its card is collapsed');
+    await cdp.evalExpr(`window.dispatchEvent(new WheelEvent('wheel', { deltaY: 120, bubbles: true }))`);
+    const tipAfterWheel = await cdp.evalExpr(`document.getElementById('uiTooltip').classList.contains('open')`);
+    assertOk(!tipAfterWheel, 'F-06 wheel event did not dismiss #uiTooltip immediately');
+    await cdp.evalExpr(`document.getElementById('${openPreviewHover.id}').open = true`);
+
+    // F-07: Thinking panels default collapsed; Collapse Cards -> Expand Thinking auto-opens Gemini cards
+    const thinkDefault = await cdp.evalExpr(`({
+      openPanels: document.querySelectorAll('details.thinking-panel[open]').length,
+      btnText: document.getElementById('toggleThoughtsBtn').textContent,
+    })`);
+    assertOk(thinkDefault.openPanels === 0 && thinkDefault.btnText === 'Expand Thinking', `F-07 unexpected initial thinking state: ${JSON.stringify(thinkDefault)}`);
+    await cdp.evalExpr(`window.scrollTo(0, 0)`);
+    const autoExpandRes = await cdp.evalExpr(`(() => {
+      document.getElementById('toggleCardsBtn').click();
+      const collapsedCards = document.querySelectorAll('details.turn[open]').length;
+      document.getElementById('toggleThoughtsBtn').click();
+      const openPanels = document.querySelectorAll('details.thinking-panel[open]').length;
+      const openParentCards = Array.from(document.querySelectorAll('details.thinking-panel[open]')).every(p => p.closest('details.turn').open);
+      document.getElementById('toggleThoughtsBtn').click();
+      return { collapsedCards, openPanels, openParentCards };
+    })()`);
+    assertOk(autoExpandRes.collapsedCards === 0 && autoExpandRes.openPanels > 0 && autoExpandRes.openParentCards, `F-07 Expand Thinking failed to auto-open parent cards: ${JSON.stringify(autoExpandRes)}`);
+
+    // F-02: Hosted-sandbox Print/PDF fallback shows #printNotice when beforeprint never fires
+    await cdp.evalExpr(`(() => { window.__origPrint = window.print; window.print = () => {}; })()`);
+    const printBtnPt = await cdp.evalExpr(`(() => {
+      const r = document.getElementById('printBtn').getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await cdp.realClick(printBtnPt.x, printBtnPt.y);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 360))`);
+    const noticeOpen = await cdp.evalExpr(`!document.getElementById('printNotice').hidden`);
+    assertOk(noticeOpen, 'F-02 #printNotice did not reveal when window.print() was suppressed');
+    await saveShot(cdp, outDir, 'archive_1280x900_print_notice');
+    await cdp.pressKey('Escape');
+    const noticeAfterEsc = await cdp.evalExpr(`document.getElementById('printNotice').hidden`);
+    assertOk(noticeAfterEsc, 'F-02 Escape did not dismiss #printNotice');
+    await cdp.evalExpr(`(() => { if (window.__origPrint) window.print = window.__origPrint; })()`);
 
     // Scroll to timeline + elicitations and capture rich view screenshot
     await cdp.evalExpr(`document.querySelector('.lmdx-timeline').scrollIntoView({ block: 'center', behavior: 'instant' })`);

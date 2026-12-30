@@ -16,6 +16,7 @@ function loadCoreHarness() {
     'src/core/00-constants-and-prefs.js',
     'src/core/01-dom-utils.js',
     'src/core/02-privacy-scrubber.js',
+    'src/core/03-history-and-thoughts.js',
     'src/core/04-image-pipeline.js',
     'src/core/04b-rich-components.js',
     'src/core/05-html-serializer.js',
@@ -24,10 +25,13 @@ function loadCoreHarness() {
     'src/core/08-archive-script.js',
     'src/core/09-archive-html.js',
     'src/core/10-pdf-generator.js',
-    'src/core/11-handoff-and-share.js',
+    'src/core/10a-share-preview-styles.js',
+    'src/core/10b-share-preview-modal.js',
+    'src/core/11-export-and-share.js',
+    'src/core/11b-handoff-engine.js',
   ];
   const src = coreFiles.map(rel => fs.readFileSync(path.join(REPO_DIR, rel), 'utf8')).join('\n');
-  const wrapped = `(() => { 'use strict';\n${src}\nreturn { extractCleanUiText, formatCompactChars, normalizeConversationRouteKey, measureLiveSessionState, resetLiveSessionLedger, serializeNodeToHtml, buildScrubRules, scrubText, scrubHtmlTextOnly, applyPrivacyScrub, normalizeShareTtl, normalizeEndpointUrl, toOriginPattern, buildShareRequestConfig, resolveNewChatUrl, extractHandoffBlockFromText, buildStandaloneHtml, buildPrintablePdfHtml, buildFilenameStem, DEFAULT_PREFS };\n})()`;
+  const wrapped = `(() => { 'use strict';\n${src}\nreturn { EXPORTER_VERSION, SCHEMA_VERSION, STORAGE_ACTIVE_VERSION_KEY, HANDOFF_SPARK_STEP_WARN_THRESHOLD, compareSemver, syncActiveVersionStamp, isToolApprovalLabel, findToolApprovalTurnIndices, extractCleanUiText, formatCompactChars, normalizeConversationRouteKey, measureLiveSessionState, resetLiveSessionLedger, expandAllThoughts, restoreCollapsedThoughts, parseGeminiRouteMetadata, detectGeminiSurfaceMode, detectGeminiModelLabel, computeThoughtStepRollup, computeTurnAuditMetrics, extractSessionData, serializeNodeToHtml, buildScrubRules, scrubText, scrubHtmlTextOnly, applyPrivacyScrub, normalizeShareTtl, normalizeEndpointUrl, toOriginPattern, buildShareRequestConfig, resolveNewChatUrl, extractHandoffBlockFromText, buildSessionTelemetryPayload, serializeTelemetryScriptTag, findTurnPairIndices, buildCuratedShareSnapshot, mountSafeHtmlFragment, buildStandaloneHtml, buildPrintablePdfHtml, buildFilenameStem, DEFAULT_PREFS };\n})()`;
   const memStore = new Map();
   let mockDocRoot = null;
   const mockDocument = {
@@ -37,6 +41,9 @@ function loadCoreHarness() {
     },
     querySelector(sel) {
       return mockDocRoot ? mockDocRoot.querySelector(sel) : null;
+    },
+    contains(el) {
+      return mockDocRoot ? mockDocRoot.contains(el) : false;
     },
   };
   const context = {
@@ -54,6 +61,7 @@ function loadCoreHarness() {
     WeakMap,
     Error,
     Promise,
+    TextEncoder,
     encodeURIComponent,
     setTimeout,
     clearTimeout,
@@ -233,6 +241,10 @@ test('buildStandaloneHtml and buildPrintablePdfHtml produce valid markup with ze
   assert.ok(html.includes('data-theme="dark"'));
   assert.ok(!/\stitle="/i.test(html), 'standalone HTML must contain 0 native title= attributes');
   assert.ok(html.includes('@media print'));
+  assert.ok(html.includes('<details class="thinking-panel">'), 'thinking panels must default to collapsed');
+  assert.ok(!html.includes('<details class="thinking-panel" open>'), 'thinking panels must not have open attribute by default');
+  assert.ok(html.includes('>Expand Thinking</button>'), 'toggleThoughtsBtn initial label must be Expand Thinking');
+  assert.ok(html.includes('id="printNotice"') && html.includes('Ctrl+P'), 'standalone HTML must include sandbox print fallback notice');
 
   const darkPdf = h.buildPrintablePdfHtml(session, 'sample', { ...h.DEFAULT_PREFS, pdfTheme: 'dark' });
   const lightPdf = h.buildPrintablePdfHtml(session, 'sample', { ...h.DEFAULT_PREFS, pdfTheme: 'light' });
@@ -476,18 +488,25 @@ function makeMockEl(tag, attrs = {}, children = []) {
       contains(c) { return (el.className || '').split(/\s+/).includes(c); },
     },
     closest(sel) {
-      const targets = sel.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+      const targets = sel.split(',').map(s => s.trim()).filter(Boolean);
       let cur = this;
       while (cur) {
         const ct = cur.tagName.toLowerCase();
-        const cc = (cur.className || '').toLowerCase();
+        const cc = (cur.className || '');
         for (const t of targets) {
-          if (t.startsWith('.') && cc.split(/\s+/).includes(t.slice(1))) return cur;
-          const attrEq = t.match(/^\[([a-z0-9-]+)="([^"]+)"\]$/i);
+          const attrContains = t.match(/^\[([a-z0-9-]+)\*="([^"]+)"(?:\s+i)?\]$/i);
+          if (attrContains) {
+            const val = attrContains[1].toLowerCase() === 'class' ? cc : (cur.getAttribute(attrContains[1]) || '');
+            if (val.toLowerCase().includes(attrContains[2].toLowerCase())) return cur;
+            continue;
+          }
+          const tl = t.toLowerCase();
+          if (tl.startsWith('.') && cc.toLowerCase().split(/\s+/).includes(tl.slice(1))) return cur;
+          const attrEq = tl.match(/^\[([a-z0-9-]+)="([^"]+)"\]$/i);
           if (attrEq && cur.getAttribute(attrEq[1]) === attrEq[2]) return cur;
-          const attrOnly = t.match(/^\[([a-z0-9-]+)\]$/i);
+          const attrOnly = tl.match(/^\[([a-z0-9-]+)\]$/i);
           if (attrOnly && cur.hasAttribute(attrOnly[1])) return cur;
-          if (t === ct) return cur;
+          if (tl === ct) return cur;
         }
         cur = cur.parentElement;
       }
@@ -517,6 +536,37 @@ function makeMockEl(tag, attrs = {}, children = []) {
         if (attrContains) {
           const val = attrContains[1] === 'class' ? nc : (node.getAttribute(attrContains[1]) || '');
           return val.toLowerCase().includes(attrContains[2].toLowerCase());
+        }
+        if (s.includes(' ')) {
+          const tokens = s.split(/\s+/);
+          let cur = node;
+          if (!matchesOne(cur, tokens[tokens.length - 1])) return false;
+          for (let ti = tokens.length - 2; ti >= 0; ti--) {
+            let p = cur.parentElement;
+            let matched = null;
+            while (p) { if (matchesOne(p, tokens[ti])) { matched = p; break; } p = p.parentElement; }
+            if (!matched) return false;
+            cur = matched;
+          }
+          return true;
+        }
+        const compound = s.match(/^([a-z0-9-]+)?((?:\.[a-z0-9-]+)+)?((?:\[[a-z0-9-]+(?:="[^"]*")?\])+)?$/i);
+        if (compound && (compound[2] || compound[3])) {
+          if (compound[1] && nt !== compound[1].toLowerCase()) return false;
+          if (compound[2]) {
+            const needCls = compound[2].split('.').filter(Boolean);
+            const haveCls = nc.split(/\s+/);
+            if (!needCls.every(c => haveCls.includes(c))) return false;
+          }
+          if (compound[3]) {
+            const attrs = [...compound[3].matchAll(/\[([a-z0-9-]+)(?:="([^"]*)")?\]/gi)];
+            for (const am of attrs) {
+              if (am[2] !== undefined) {
+                if (node.getAttribute(am[1]) !== am[2]) return false;
+              } else if (!node.hasAttribute(am[1])) return false;
+            }
+          }
+          return true;
         }
         if (s.startsWith('.')) return nc.split(/\s+/).includes(s.slice(1));
         return nt === s.toLowerCase();
@@ -586,7 +636,7 @@ test('serializeNodeToHtml preserves inline <Expansion> buttons, definitions, sou
   assert.ok(html.includes('fast-growing <span class="expansion-term" tabindex="0" data-has-def>neocloud<sup class="expansion-mark" aria-hidden="true">?</sup><span class="expansion-def" hidden>Specialized cloud provider for dev@example.org GPU clusters.</span></span>'), html);
   assert.ok(html.includes('with <span class="expansion-term">tensor core<sup class="expansion-mark" aria-hidden="true">?</sup></span>, landing'), html);
   assert.ok(!html.includes('help_outline'), 'Material icon ligature must be stripped');
-  assert.ok(html.includes('major AI deals. <span class="source-chip">Wikipedia + 3</span>'), html);
+  assert.ok(html.includes('major AI deals. <span class="source-chip" tabindex="0" data-tip="Inline citation group from Gemini chat (source URLs were inside a collapsed drawer)">Wikipedia + 3</span>'), html);
 
   const rules = h.buildScrubRules('');
   const scrubbed = h.scrubHtmlTextOnly(html, rules, { redactions: 0 });
@@ -691,6 +741,7 @@ test('serializeNodeToHtml preserves inline image Source captions, strips false A
   }, 'rich-test', h.DEFAULT_PREFS);
   assert.ok(pdf.includes('<div class="lmdx-elicitation-card">'), 'PDF view must convert interactive elicitation buttons into static print divs');
   assert.ok(!pdf.includes('data-copy-prompt'), 'PDF view must not leave interactive copy-prompt buttons');
+  assert.ok(!pdf.includes('Copy prompt ↳'), 'PDF view must strip interactive Copy prompt badge text');
 });
 
 test('formatCompactChars formats exact counts, 1-decimal thousands, and integer thousands', () => {
@@ -809,4 +860,394 @@ test('measureLiveSessionState retains virtualized turns, ignores hidden SPA view
   assert.equal(s5.userTurns, 1);
   assert.equal(s5.modelTurns, 0);
   assert.equal(s5.charCount, 'Brand new chat.'.length);
+});
+
+test('src/core modules enforce <= 600 lines, LF endings, and version parity', () => {
+  const { version } = readVersions();
+  const h = loadCoreHarness();
+  assert.equal(h.EXPORTER_VERSION, version);
+  assert.equal(h.SCHEMA_VERSION, '1.5');
+  const coreDir = path.join(REPO_DIR, 'src', 'core');
+  for (const name of fs.readdirSync(coreDir).filter(f => f.endsWith('.js'))) {
+    const raw = fs.readFileSync(path.join(coreDir, name), 'utf8');
+    assert.ok(!raw.includes('\r'), `src/core/${name} must use LF line endings`);
+    assert.ok(raw.endsWith('\n'), `src/core/${name} must end with trailing newline`);
+    const lineCount = raw.split('\n').length - 1;
+    assert.ok(lineCount <= 600, `src/core/${name} has ${lineCount} lines (max 600)`);
+  }
+});
+
+test('extractSessionData captures Spark + Standard thoughtSteps, tool rounds, route/model metadata, and audit signals', async () => {
+  const h = loadCoreHarness();
+  h._ctx.window.location.pathname = '/u/1/app/threadABC123';
+  h._ctx.window.location.href = 'https://gemini.google.com/u/1/app/threadABC123';
+
+  const makeRow = (text, isTool) => makeMockEl('div', { class: 'step-row' }, [
+    ...(isTool ? [makeMockEl('gem-icon', { class: 'step-icon' }, [])] : []),
+    makeMockEl('div', { class: 'step-text' }, [text]),
+  ]);
+
+  const root = makeMockEl('body', {}, [
+    makeMockEl('bard-mode-switcher', {}, [
+      makeMockEl('button', {}, ['Gemini Carbon']),
+    ]),
+    makeMockEl('user-query', {}, [
+      makeMockEl('div', { class: 'query-text' }, [
+        makeMockEl('p', {}, ['[CLEAN-ROOM HANDOFF]\nContinue upgrade safely.']),
+      ]),
+    ]),
+    makeMockEl('model-response', {}, [
+      makeMockEl('spark-thinking-steps', {}, [
+        makeMockEl('div', { class: 'thinking-header', 'aria-label': 'Analyzed task' }, ['Analyzed task']),
+        makeMockEl('div', { class: 'steps-list' }, [
+          makeRow('Planning initial audit', false),
+          makeRow('Reading file A', true),
+          makeRow('Reading file B', true),
+          makeRow('Checking diff output', false),
+          makeRow('Running unit tests', true),
+          makeRow('Complete', true),
+        ]),
+      ]),
+      makeMockEl('message-content', {}, [
+        makeMockEl('pre', {}, [makeMockEl('code', {}, ['Assumptions: Read-only\nRejected Interpretations: Full rewrite\nHard Stop Rule: Max 4 rounds'])]),
+        makeMockEl('p', {}, ['# Resuming from a compaction\nDevice is no longer connected. UNVERIFIED edge case and UNVERIFIED second note.']),
+      ]),
+    ]),
+    makeMockEl('user-query', {}, [
+      makeMockEl('div', { class: 'query-text' }, [makeMockEl('p', {}, ['Follow up question'])]),
+    ]),
+    makeMockEl('model-response', {}, [
+      makeMockEl('model-thoughts', {}, [
+        makeMockEl('thought-content', {}, [
+          makeMockEl('p', {}, ['First standard thought paragraph.']),
+          makeMockEl('p', {}, ['Second standard thought paragraph.']),
+        ]),
+      ]),
+      makeMockEl('message-content', {}, [
+        makeMockEl('p', {}, ['Standard answer body.']),
+      ]),
+    ]),
+  ]);
+  h._setDocRoot(root);
+
+  const session = await h.extractSessionData(() => {});
+  assert.equal(session.schemaVersion, '1.5');
+  assert.equal(session.exporterVersion, readVersions().version);
+  assert.equal(session.conversationId, 'threadABC123');
+  assert.equal(session.routeKind, 'app');
+  assert.equal(session.surfaceMode, 'task');
+  assert.equal(session.modelLabel, 'Gemini Carbon');
+  assert.equal(session.stats.totalTurns, 4);
+
+  const m1 = session.turns[1];
+  assert.equal(m1.thoughtsStepCount, 6);
+  assert.equal(m1.toolStepCount, 3); // 'Complete' excluded as status
+  assert.equal(m1.thoughtStepCount, 2);
+  assert.equal(m1.estimatedToolRounds, 2);
+  assert.equal(m1.thoughtSteps[5].kind, 'status');
+  assert.equal(session.turns[0].signals.hasCleanRoomHandoff, true);
+  assert.equal(m1.signals.hasDecisionTrace, true);
+  assert.equal(m1.signals.hasCompactionMarker, true);
+  assert.equal(m1.signals.hasDeviceDetachWarning, true);
+  assert.equal(m1.signals.unverifiedCount, 2);
+
+  const m2 = session.turns[3];
+  assert.equal(m2.thoughtsStepCount, 2);
+  assert.equal(m2.thoughtStepCount, 2);
+  assert.equal(m2.toolStepCount, 0);
+  assert.equal(m2.estimatedToolRounds, 0);
+});
+
+test('expandAllThoughts polls Spark/Standard/nested disclosures and restores in LIFO order', async () => {
+  const h = loadCoreHarness();
+  const clicks = [];
+  const listEl = makeMockEl('div', { class: 'steps-list' }, []);
+  const nestedBtn = makeMockEl('button', { 'aria-expanded': 'false' }, ['Details']);
+  nestedBtn.isConnected = true;
+  nestedBtn.scrollIntoView = () => {};
+  nestedBtn.click = () => {
+    clicks.push('nested');
+    nestedBtn.attributes['aria-expanded'] = nestedBtn.attributes['aria-expanded'] === 'false' ? 'true' : 'false';
+  };
+  const headerBtn = makeMockEl('div', { class: 'thinking-header clickable', 'aria-expanded': 'false' }, ['Steps']);
+  headerBtn.isConnected = true;
+  headerBtn.scrollIntoView = () => {};
+  headerBtn.click = () => {
+    clicks.push('spark-header');
+    const opening = headerBtn.attributes['aria-expanded'] === 'false';
+    headerBtn.attributes['aria-expanded'] = opening ? 'true' : 'false';
+    if (opening && listEl.children.length === 0) {
+      setTimeout(() => {
+        const row = makeMockEl('div', { class: 'step-row' }, [
+          makeMockEl('div', { class: 'step-text' }, ['Delayed step row']),
+          nestedBtn,
+        ]);
+        row.parentElement = listEl;
+        listEl.children.push(row);
+        listEl.childNodes.push(row);
+      }, 15);
+    }
+  };
+  const stdContent = makeMockEl('thought-content', {}, []);
+  const stdBtn = makeMockEl('button', { 'data-test-id': 'thoughts-header-button', 'aria-expanded': 'false' }, ['Show thinking']);
+  stdBtn.isConnected = true;
+  stdBtn.scrollIntoView = () => {};
+  stdBtn.click = () => {
+    clicks.push('std-header');
+    const opening = stdBtn.attributes['aria-expanded'] === 'false';
+    stdBtn.attributes['aria-expanded'] = opening ? 'true' : 'false';
+    if (opening && stdContent.childNodes.length === 0) {
+      setTimeout(() => {
+        const p = makeMockEl('p', {}, ['Delayed standard thought']);
+        p.parentElement = stdContent;
+        stdContent.children.push(p);
+        stdContent.childNodes.push(p);
+      }, 15);
+    }
+  };
+
+  const root = makeMockEl('main', {}, [
+    makeMockEl('spark-thinking-steps', {}, [headerBtn, listEl]),
+    makeMockEl('model-thoughts', {}, [stdBtn, stdContent]),
+  ]);
+  h._setDocRoot(root);
+
+  const toggled = await h.expandAllThoughts(() => {}, { maxPollMs: 250, pollIntervalMs: 12 });
+  assert.deepEqual(clicks, ['spark-header', 'nested', 'std-header']);
+  assert.equal(toggled.length, 3);
+  await h.restoreCollapsedThoughts(toggled);
+  assert.deepEqual(clicks, ['spark-header', 'nested', 'std-header', 'std-header', 'nested', 'spark-header']);
+});
+
+test('HTML archive embeds compact #gfse-session-telemetry when Clean is off and omits it when Clean is on', () => {
+  const h = loadCoreHarness();
+  const base64Img = 'data:image/png;base64,' + 'A'.repeat(200);
+  const rawSession = {
+    schemaVersion: '1.5',
+    exporterVersion: '1.8.0',
+    conversationId: 'privateConv42',
+    routeKind: 'app',
+    surfaceMode: 'task',
+    modelLabel: 'Gemini Neon',
+    title: 'Tag </script> Safety Test',
+    sourceUrl: 'https://gemini.google.com/app/privateConv42',
+    exportedAt: '2026-12-30T05:00:00.000Z',
+    privacyScrubbed: false,
+    stats: { totalTurns: 2, userTurns: 1, modelTurns: 1, thinkingPanels: 1, embeddedImages: 1, attachedFiles: 0 },
+    turns: [
+      { role: 'user', html: '<p>Check </script> safety</p>', plainText: 'Check </script> safety', images: [{ dataUrl: base64Img, alt: 'pic', embedded: true }], files: [], thoughtsHtml: '', thoughtsText: '', thoughtsTitle: '', thoughtsStepCount: 0, toolStepCount: 0, thoughtStepCount: 0, estimatedToolRounds: 0, thoughtSteps: [] },
+      { role: 'model', html: '<p>Reply</p>', plainText: 'Reply', images: [], files: [], thoughtsHtml: '<p>Thought</p>', thoughtsText: 'Thought', thoughtsTitle: 'Steps', thoughtsStepCount: 1, toolStepCount: 0, thoughtStepCount: 1, estimatedToolRounds: 0, thoughtSteps: [{ index: 1, kind: 'thought', text: 'Thought' }] },
+    ],
+  };
+
+  const rawHtml = h.buildStandaloneHtml(rawSession, h.DEFAULT_PREFS);
+  const m = rawHtml.match(/<script type="application\/json" id="gfse-session-telemetry">([\s\S]*?)<\/script>/);
+  assert.ok(m, 'Non-scrubbed HTML must embed #gfse-session-telemetry');
+  assert.ok(!m[1].includes('data:image/png;base64'), 'Telemetry manifest must exclude image base64 blobs');
+  const parsed = JSON.parse(m[1].replace(/<\\\//g, '</').replace(/<\\!--/g, '<!--'));
+  assert.equal(parsed.conversationId, 'privateConv42');
+  assert.equal(parsed.modelLabel, 'Gemini Neon');
+  assert.equal(parsed.turns[1].thoughtStepCount, 1);
+
+  const cleanSnap = h.buildCuratedShareSnapshot(rawSession, h.DEFAULT_PREFS, { privacyScrub: true, includeThinking: false });
+  assert.ok(!cleanSnap.html.includes('id="gfse-session-telemetry"'), 'Privacy-scrubbed HTML must omit #gfse-session-telemetry');
+  assert.ok(!cleanSnap.html.includes('privateConv42'), 'Privacy-scrubbed HTML must omit conversationId');
+});
+
+test('Share curation helpers support pair removal, non-destructive Clean/Thinking toggles, and renumbering', () => {
+  const h = loadCoreHarness();
+  const rawSession = {
+    schemaVersion: '1.5',
+    exporterVersion: '1.8.0',
+    conversationId: 'c1',
+    routeKind: 'app',
+    surfaceMode: 'chat',
+    modelLabel: 'Gemini Carbon',
+    title: 'Curation Demo',
+    sourceUrl: 'https://gemini.google.com/app/c1',
+    exportedAt: '2026-12-30T05:00:00.000Z',
+    privacyScrubbed: false,
+    stats: { totalTurns: 4, userTurns: 2, modelTurns: 2, thinkingPanels: 2, embeddedImages: 0, attachedFiles: 0 },
+    turns: [
+      { role: 'user', html: '<p>Prompt A dev@example.org</p>', plainText: 'Prompt A dev@example.org', images: [], files: [], thoughtsHtml: '', thoughtsText: '', thoughtsTitle: '', thoughtsStepCount: 0, toolStepCount: 0, thoughtStepCount: 0, estimatedToolRounds: 0, thoughtSteps: [] },
+      { role: 'model', html: '<p>Reply A</p>', plainText: 'Reply A', images: [], files: [], thoughtsHtml: '<p>Think A</p>', thoughtsText: 'Think A', thoughtsTitle: 'T1', thoughtsStepCount: 1, toolStepCount: 0, thoughtStepCount: 1, estimatedToolRounds: 0, thoughtSteps: [{ index: 1, kind: 'thought', text: 'Think A' }] },
+      { role: 'user', html: '<p>Prompt B</p>', plainText: 'Prompt B', images: [], files: [], thoughtsHtml: '', thoughtsText: '', thoughtsTitle: '', thoughtsStepCount: 0, toolStepCount: 0, thoughtStepCount: 0, estimatedToolRounds: 0, thoughtSteps: [] },
+      { role: 'model', html: '<p>Reply B</p>', plainText: 'Reply B', images: [], files: [], thoughtsHtml: '<p>Think B</p>', thoughtsText: 'Think B', thoughtsTitle: 'T2', thoughtsStepCount: 1, toolStepCount: 0, thoughtStepCount: 1, estimatedToolRounds: 0, thoughtSteps: [{ index: 1, kind: 'thought', text: 'Think B' }] },
+    ],
+  };
+
+  assert.deepEqual([...h.findTurnPairIndices(rawSession.turns, 0)], [0, 1]);
+  assert.deepEqual([...h.findTurnPairIndices(rawSession.turns, 1)], [1]);
+
+  const removedPair = new Set(h.findTurnPairIndices(rawSession.turns, 0));
+  const snapScrubbed = h.buildCuratedShareSnapshot(rawSession, h.DEFAULT_PREFS, {
+    removedSet: removedPair,
+    privacyScrub: true,
+    includeThinking: false,
+  });
+  assert.equal(snapScrubbed.session.stats.totalTurns, 2);
+  assert.equal(snapScrubbed.session.stats.thinkingPanels, 0);
+  assert.ok(!snapScrubbed.html.includes('Prompt A'));
+  assert.ok(snapScrubbed.html.includes('Prompt B'));
+  assert.ok(snapScrubbed.html.includes('<span class="turn-index">#1</span>'));
+  assert.ok(snapScrubbed.html.includes('<span class="toc-num">1</span>'));
+
+  // Re-toggling back proves rawSession was never mutated
+  const snapRestored = h.buildCuratedShareSnapshot(rawSession, h.DEFAULT_PREFS, {
+    removedSet: new Set(),
+    privacyScrub: false,
+    includeThinking: true,
+  });
+  assert.equal(snapRestored.session.stats.totalTurns, 4);
+  assert.equal(snapRestored.session.stats.thinkingPanels, 2);
+  assert.ok(snapRestored.html.includes('dev@example.org'));
+});
+
+test('mountSafeHtmlFragment blocks scripts/on*/javascript URLs without innerHTML', () => {
+  const h = loadCoreHarness();
+  const makeDomNode = (tag, ns = '') => ({
+    tag,
+    ns,
+    attrs: {},
+    children: [],
+    get firstChild() { return this.children[0] || null; },
+    appendChild(ch) { this.children.push(ch); },
+    removeChild(ch) { this.children = this.children.filter(c => c !== ch); },
+    setAttribute(k, v) { this.attrs[k] = v; },
+    hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); },
+  });
+  h._ctx.document.createElement = tag => makeDomNode(tag);
+  h._ctx.document.createElementNS = (ns, tag) => makeDomNode(tag, ns);
+  h._ctx.document.createTextNode = txt => ({ text: txt });
+
+  const host = makeDomNode('div');
+  h.mountSafeHtmlFragment(
+    host,
+    '<p onclick="alert(1)">Hello <a href="javascript:alert(2)">bad</a> <a href="https://example.com">ok</a><script>evil()</script><img src="data:image/png;base64,AA==" alt="safe"></p>'
+  );
+  assert.equal(host.children.length, 1);
+  const p = host.children[0];
+  assert.equal(p.tag, 'p');
+  assert.equal(p.attrs.onclick, undefined);
+  const links = p.children.filter(c => c.tag === 'a');
+  assert.equal(links[0].attrs.href, undefined);
+  assert.equal(links[1].attrs.href, 'https://example.com');
+  assert.equal(p.children.some(c => c.tag === 'script'), false);
+  const img = p.children.find(c => c.tag === 'img');
+  assert.equal(img.attrs.src, 'data:image/png;base64,AA==');
+});
+
+test('F-04: live Gemini <elicitations> DOM serializes as copyable cards without source-chip misdemotion', async () => {
+  const h = loadCoreHarness();
+  const root = makeMockEl('message-content', {}, [
+    makeMockEl('p', {}, ['Which repair scope would you like to apply?']),
+    makeMockEl('div', { class: 'attachment-container unknown md-has-block-component' }, [
+      makeMockEl('response-element', { class: 'no-md' }, [
+        makeMockEl('elicitations', { class: 'lm-enabled' }, [
+          makeMockEl('div', { class: 'elicitations-container hide-from-message-actions' }, [
+            makeMockEl('button', { class: 'elicitation-item lm-enabled' }, ['Patch all 8 functions with tests']),
+            makeMockEl('button', { class: 'elicitation-item lm-enabled' }, ['Patch only 3 critical defects']),
+          ]),
+        ]),
+      ]),
+    ]),
+  ]);
+  const ctx = { allowThoughts: false, inlineContext: false, expansionDefs: null, imgCache: new Map(), seenInlineImgs: new Set(), embeddedImageCount: 0 };
+  const html = await h.serializeNodeToHtml(root, ctx);
+  assert.ok(html.includes('class="lmdx-elicitations"'), html);
+  assert.ok(html.includes('<div class="lmdx-elicitations-heading">Which repair scope would you like to apply?</div>'), html);
+  assert.equal((html.match(/class="lmdx-elicitation-card"/g) || []).length, 2, html);
+  assert.ok(html.includes('Copy prompt ↳'), html);
+  assert.ok(!html.includes('class="source-chip"'), 'elicitation-item must never match citation substring selector');
+});
+
+test('F-03: tool-approval buttons are excluded from elicitations and paired turns are flagged for stripping', async () => {
+  const h = loadCoreHarness();
+  assert.equal(h.isToolApprovalLabel("Don't allow"), true);
+  assert.equal(h.isToolApprovalLabel('Allow once'), true);
+  assert.equal(h.isToolApprovalLabel('Allow for this chat'), true);
+  assert.equal(h.isToolApprovalLabel('Patch all 8 functions'), false);
+
+  const approvalCard = makeMockEl('div', { class: 'permission-card' }, [
+    makeMockEl('div', {}, ['Let Gemini run this task on a remote computer with network access?']),
+    makeMockEl('button', {}, ["Don't allow"]),
+    makeMockEl('button', {}, ['Allow once']),
+    makeMockEl('button', {}, ['Allow for this chat']),
+  ]);
+  const ctx = { allowThoughts: false, inlineContext: false, expansionDefs: null, imgCache: new Map(), seenInlineImgs: new Set(), embeddedImageCount: 0 };
+  const html = await h.serializeNodeToHtml(approvalCard, ctx);
+  assert.ok(!html.includes('lmdx-elicitation-card'), 'tool approvals must not serialize as elicitation cards');
+  assert.ok(!html.includes('Allow for this chat'), 'dead approval buttons must be stripped');
+  assert.ok(!html.includes("Don't allow"), 'dead approval buttons must be stripped');
+
+  const turns = [
+    { role: 'user', plainText: 'Build the archive.', html: '<p>Build the archive.</p>', images: [], files: [] },
+    { role: 'model', plainText: 'Let Gemini run this task on a remote computer with network access?', html: '<p>Let Gemini run this task on a remote computer with network access?</p>', images: [], files: [] },
+    { role: 'user', plainText: 'Allow for this chat', html: '<p>Allow for this chat</p>', images: [], files: [] },
+    { role: 'model', plainText: 'Done building.', html: '<p>Done building.</p>', images: [], files: [] },
+    { role: 'user', plainText: 'Allow once', html: '<p>Allow once</p>', images: [{ dataUrl: 'data:image/png;base64,AA==' }], files: [] },
+    { role: 'model', plainText: 'Let Gemini run this task on a remote computer with network access? Detailed answer below.', html: '<h2>Section</h2><pre><code>ok</code></pre>', images: [], files: [] },
+  ];
+  assert.deepEqual([...h.findToolApprovalTurnIndices(turns)], [1, 2]);
+});
+
+test('F-05: Handoff Ready triggers only on latest model turn and counts Spark steps', () => {
+  const h = loadCoreHarness();
+  h.resetLiveSessionLedger();
+  h._ctx.window.location.pathname = '/app/handoff-test';
+  const handoffText = '[CLEAN-ROOM HANDOFF]\nObjective: Continue from verified baseline.\nNext: Run checks.';
+
+  const u1 = makeMockEl('user-query', {}, ['Start task']);
+  const m1 = makeMockEl('model-response', {}, [
+    makeMockEl('message-content', {}, [makeMockEl('pre', {}, [makeMockEl('code', {}, [handoffText])])]),
+  ]);
+  const u2 = makeMockEl('user-query', {}, ['Actually check one more item']);
+  const m2 = makeMockEl('model-response', {}, [
+    makeMockEl('spark-thinking-steps', {}, [
+      makeMockEl('div', { class: 'thinking-header', 'aria-label': 'Completed 82 steps' }, ['Completed 82 steps']),
+    ]),
+    makeMockEl('message-content', {}, [makeMockEl('p', {}, ['Checked the extra item.'])]),
+  ]);
+
+  // Older handoff in m1 followed by u2 + m2 -> detectedHandoff empty, olderHandoff populated, sparkSteps >= 80
+  h._setDocRoot(makeMockEl('main', {}, [u1, m1, u2, m2]));
+  const staleState = h.measureLiveSessionState();
+  assert.equal(staleState.detectedHandoff, '');
+  assert.equal(staleState.olderHandoff, handoffText);
+  assert.ok(staleState.totalSparkSteps >= 82, `expected >= 82 spark steps, got ${staleState.totalSparkSteps}`);
+
+  // Handoff in latest model turn with no subsequent user turn -> detectedHandoff populated
+  const u3 = makeMockEl('user-query', {}, ['Emit handoff now']);
+  const m3 = makeMockEl('model-response', {}, [
+    makeMockEl('message-content', {}, [makeMockEl('pre', {}, [makeMockEl('code', {}, [handoffText])])]),
+  ]);
+  h._setDocRoot(makeMockEl('main', {}, [u1, m1, u2, m2, u3, m3]));
+  const readyState = h.measureLiveSessionState();
+  assert.equal(readyState.detectedHandoff, handoffText);
+  assert.equal(readyState.olderHandoff, handoffText);
+
+  // User turn after handoff clears detectedHandoff back to olderHandoff
+  const u4 = makeMockEl('user-query', {}, ['Wait, one more question']);
+  h._setDocRoot(makeMockEl('main', {}, [u1, m1, u2, m2, u3, m3, u4]));
+  const afterUserState = h.measureLiveSessionState();
+  assert.equal(afterUserState.detectedHandoff, '');
+  assert.equal(afterUserState.olderHandoff, handoffText);
+});
+
+test('F-01: compareSemver and syncActiveVersionStamp detect stale older closures', () => {
+  const h = loadCoreHarness();
+  assert.equal(h.compareSemver('1.8.1', '1.8.0'), 1);
+  assert.equal(h.compareSemver('1.7.2', '1.8.1'), -1);
+  assert.equal(h.compareSemver('v1.8.1', '1.8.1'), 0);
+
+  h._ctx.localStorage.removeItem(h.STORAGE_ACTIVE_VERSION_KEY);
+  const first = h.syncActiveVersionStamp();
+  assert.equal(first.stale, false);
+  assert.equal(first.latestVersion, h.EXPORTER_VERSION);
+  assert.equal(h._ctx.localStorage.getItem(h.STORAGE_ACTIVE_VERSION_KEY), h.EXPORTER_VERSION);
+
+  h._ctx.localStorage.setItem(h.STORAGE_ACTIVE_VERSION_KEY, '1.9.0');
+  const stale = h.syncActiveVersionStamp();
+  assert.equal(stale.stale, true);
+  assert.equal(stale.latestVersion, '1.9.0');
 });

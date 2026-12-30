@@ -1,6 +1,6 @@
 # Chrome Web Store Listing — CleanRoom Session Exporter for Gemini
 
-> Last Updated: 2026-12-24
+> Last Updated: 2026-12-30
 
 ## Store Listing
 
@@ -21,7 +21,7 @@ Protect sensitive details before sharing with 1-click Privacy Scrub, which masks
 Avoid context drift with a live turn and character counter and 1-click Clean-Room Handoff that prepares or launches a fresh Gemini tab with your active summary pre-filled.
 The toolbar appears automatically whenever you open or switch to a chat from anywhere on Gemini—no manual page refresh needed.
 Control exports from either the movable floating toolbar on Gemini or the browser toolbar popup with keyboard shortcuts (Alt+Shift+E to export HTML, Alt+Shift+H for handoff, Alt+Shift+G to toggle the toolbar).
-Optionally connect CleanRoom Pro (https://share.fearthereaper.dev with a CLNRM license key and 1-day, 7-day, or 30-day auto-expiry) or your own self-hosted HTTPS share service in Settings to upload scrubbed HTML snapshots and copy a shareable link.
+Optionally preview and delete individual cards before uploading scrubbed HTML snapshots to CleanRoom Pro (https://share.fearthereaper.dev with a CLNRM license key and 1-day, 7-day, or 30-day auto-expiry) or your own self-hosted HTTPS share service in Settings.
 
 How to use:
 Open any Google Gemini conversation. Click the floating toolbar or the CleanRoom Exporter icon in your browser bar. Toggle Privacy Scrub on when sharing publicly, then choose HTML, PDF, JSON, or Clean-Room Handoff.
@@ -101,3 +101,5 @@ node tools/generate-cws-assets.mjs
 | 1.7.0 | 2026-12-19 | Initial Chrome MV3 release built from shared modular codebase with Userscript `v1.7.0` (`dist/cleanroom-session-exporter-mv3-v1.7.0.zip`) | Ready for CWS Submission |
 | 1.7.1 | 2026-12-22 | Preserve rich conversation formatting (Timeline, Sequence, inline Expansion definitions, source chips, attributed photos, and Elicitations follow-up cards) across HTML and PDF exports (`dist/cleanroom-session-exporter-mv3-v1.7.1.zip`) | Ready for CWS Submission |
 | 1.7.2 | 2026-12-24 | Appear automatically when navigating into chats from any Gemini page without refreshing, and show accurate live character counts across the Handoff pill, tooltip, menu, and popup (`dist/cleanroom-session-exporter-mv3-v1.7.2.zip`) | Ready for CWS Submission |
+| 1.8.0 | 2026-12-30 | Add Live Share Preview with selective card deletion before upload, bounded DOM-settle visible thinking capture, and stranger-safe schemaVersion 1.5 embedded session metadata (`dist/cleanroom-session-exporter-mv3-v1.8.0.zip`) | Ready for CWS Submission |
+| 1.8.1 | 2026-12-30 | Fix elicitation vs citation classification, add 1-tap tool-approval stripping, sandbox Print/PDF fallback, collapsed-by-default thinking with parent auto-expand, 2-column desktop Settings with visible version, latest-turn Handoff Ready guard with metrics, and cross-window stale-PWA reload guard (`dist/cleanroom-session-exporter-mv3-v1.8.1.zip`) | Ready for CWS Submission |

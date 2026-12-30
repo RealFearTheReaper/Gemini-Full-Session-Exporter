@@ -286,12 +286,14 @@
   .prose hr { border: 0; border-top: 1px solid var(--border); margin: 1.3em 0; max-width: var(--measure); }
 
   .source-chip {
-    display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; margin: 0 2px;
-    border-radius: 999px; font-size: 11.5px; font-weight: 550; line-height: 1.45;
+    display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+    padding: 1px 8px; margin: 0 2px; border-radius: 999px; font-size: 11.5px; font-weight: 550; line-height: 1.45;
     background: var(--surface-2); border: 1px solid var(--border); color: var(--text-muted);
-    text-decoration: none; white-space: nowrap; vertical-align: baseline;
+    text-decoration: none; white-space: nowrap; vertical-align: bottom;
   }
-  a.source-chip:hover { border-color: var(--accent); color: var(--accent); }
+  a.source-chip:hover, span.source-chip[data-tip]:hover { border-color: var(--accent); color: var(--accent); }
+  span.source-chip[data-tip] { cursor: help; }
+  .source-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
   .expansion-term {
     border-bottom: 1.5px dotted color-mix(in oklch, var(--accent) 75%, var(--text-muted));
@@ -383,7 +385,29 @@
   }
   .lmdx-elicitation-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .lmdx-elicitation-text { overflow-wrap: break-word; width: 100%; }
-  .lmdx-elicitation-arrow { font-size: 12.5px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+  .lmdx-elicitation-arrow { font-size: 12px; font-weight: 600; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+  .lmdx-elicitation-card.is-copied {
+    border-color: oklch(0.66 0.15 158);
+    background: color-mix(in oklch, oklch(0.45 0.14 158) 18%, var(--surface-2));
+  }
+  .lmdx-elicitation-card.is-copied .lmdx-elicitation-arrow { color: oklch(0.78 0.14 158); }
+  [data-theme="light"] .lmdx-elicitation-card.is-copied .lmdx-elicitation-arrow { color: oklch(0.42 0.14 158); }
+
+  .print-notice {
+    border-bottom: 1px solid color-mix(in oklch, var(--accent) 42%, var(--border));
+    background: color-mix(in oklch, var(--accent) 12%, var(--surface));
+    padding: 8px 16px; font-size: 13px; color: var(--text);
+  }
+  .print-notice[hidden] { display: none !important; pointer-events: none; }
+  .print-notice-inner {
+    max-width: 1140px; margin: 0 auto; display: flex; flex-wrap: wrap;
+    align-items: center; justify-content: space-between; gap: 8px 14px;
+  }
+  .print-notice kbd {
+    font-family: var(--font-mono); font-size: 11.5px; padding: 1px 6px; border-radius: 4px;
+    background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+  }
+  .print-notice-close { padding: 4px 10px; min-height: 28px; flex: 0 0 auto; }
 
   .prose-checkbox { font-size: 1.02em; color: var(--text-muted); margin-right: 3px; user-select: none; }
   .prose-checkbox.is-checked { color: var(--accent); }
@@ -448,7 +472,7 @@
   }
 
   @media (pointer: coarse) {
-    .tool-btn, .copy-code-btn, .lightbox-close { min-height: 44px; padding: 10px 14px; }
+    .tool-btn, .copy-code-btn, .lightbox-close, .print-notice-close { min-height: 44px; min-width: 44px; padding: 10px 14px; }
     .search-input { min-height: 44px; }
     .toc-item { min-height: 44px; align-items: center; }
     .lmdx-elicitation-card { min-height: 64px; }
@@ -468,7 +492,7 @@
   @media print {
     :root { color-scheme: light !important; }
     @page { size: A4; margin: 20mm 22mm 22mm; }
-    .topbar, .toc, .copy-code-btn, .lightbox, .ui-tooltip, .empty-filter { display: none !important; }
+    .topbar, .print-notice, .toc, .copy-code-btn, .lmdx-elicitation-arrow, .lightbox, .ui-tooltip, .empty-filter { display: none !important; }
     body { background: #fff !important; color: #111 !important; font-size: 10.5pt; line-height: 1.65; }
     .shell { display: block; padding: 0; max-width: 65ch; margin: 0 auto; }
     .turn {

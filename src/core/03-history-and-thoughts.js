@@ -12,7 +12,7 @@
     }
     const firstTurn = queryAllDeep(document, 'user-query, model-response')[0];
     let cur = firstTurn ? firstTurn.parentElement : null;
-    while (cur && cur !== document.body) {
+    while (cur && cur !== document.body && typeof getComputedStyle === 'function') {
       const style = getComputedStyle(cur);
       if (/(auto|scroll)/i.test(style.overflowY) && cur.scrollHeight > cur.clientHeight + 40) {
         return cur;
@@ -22,9 +22,15 @@
     return document.scrollingElement || document.documentElement;
   }
 
-  async function loadFullHistory(setStatus) {
+  const SPARK_BLOCK_SEL = 'spark-thinking-steps, .spark-thinking-container, thinking-process, [data-test-id*="spark-thinking" i]';
+  const STD_THOUGHT_BLOCK_SEL = 'model-thoughts, thought-view, .thoughts-container, [data-test-id*="thoughts" i]';
+  const SPARK_HEADER_SEL = '.thinking-header.clickable, .thinking-header[aria-expanded], .thinking-header button, button[aria-expanded][class*="thinking" i], [data-test-id*="thinking-header" i], mat-expansion-panel-header';
+  const NESTED_DISCLOSURE_SEL = 'button[aria-expanded="false"], [role="button"][aria-expanded="false"], mat-expansion-panel-header[aria-expanded="false"], details:not([open]) > summary';
+  const NESTED_CHROME_EXCLUDE_SEL = 'source-footnote, sources-carousel-inline, message-actions, response-actions, copy-button, code-block';
+
+  async function loadFullHistory(setStatus, { restoreScroll = true } = {}) {
     const scroller = findChatScroller();
-    if (!scroller) return;
+    if (!scroller) return { scroller: null, initialScrollTop: 0 };
 
     const initialScrollTop = scroller.scrollTop;
     let prevCount = queryAllDeep(document, 'user-query, model-response').length;
@@ -45,8 +51,11 @@
       }
     }
 
-    scroller.scrollTop = initialScrollTop;
-    await sleep(150);
+    if (restoreScroll) {
+      scroller.scrollTop = initialScrollTop;
+      await sleep(150);
+    }
+    return { scroller, initialScrollTop };
   }
 
   function getStandardThoughtContentNodes(thoughtsEl) {
@@ -54,10 +63,27 @@
       thoughtsEl,
       'thought-content, .thoughts-content, .thought-content, [class*="thoughts-content"], .markdown, message-content'
     );
-    return filterOutNested(direct).filter(el => {
+    const filtered = filterOutNested(direct).filter(el => {
       const txt = (el.innerText || el.textContent || '').trim();
       return txt.length > 0;
     });
+    if (filtered.length > 0) return filtered;
+
+    // Fallback: direct text/elements inside thought wrappers without <p> / .thoughts-content
+    const fallback = [];
+    const headerOrChromeRe = /\b(thoughts-header|thinking-header|header-button)\b/i;
+    const skipTags = new Set(['button', 'mat-icon', 'gem-icon', 'svg', 'script', 'style', 'mat-expansion-panel-header']);
+    for (const ch of Array.from(thoughtsEl.children || [])) {
+      const tag = (ch.tagName || '').toLowerCase();
+      if (skipTags.has(tag)) continue;
+      const cls = typeof ch.className === 'string' ? ch.className : '';
+      const tid = ch.getAttribute ? (ch.getAttribute('data-test-id') || '') : '';
+      if (headerOrChromeRe.test(cls) || /header/i.test(tid)) continue;
+      if (ch.querySelector && ch.querySelector('button[data-test-id="thoughts-header-button"], button.thoughts-header-button')) continue;
+      const txt = (ch.innerText || ch.textContent || '').trim();
+      if (txt.length > 0) fallback.push(ch);
+    }
+    return fallback;
   }
 
   function findStandardThoughtToggle(thoughtsEl) {
@@ -67,6 +93,9 @@
       'button[aria-label*="thinking" i]',
       'button[aria-label*="thought" i]',
       '.thoughts-header button',
+      '.thinking-header button',
+      'mat-expansion-panel-header',
+      '[role="button"][aria-expanded]',
       'button',
     ];
     for (const sel of selectors) {
@@ -91,56 +120,123 @@
     return getStandardThoughtContentNodes(thoughtsEl).length === 0;
   }
 
-  async function expandAllThoughts(setStatus) {
+  function measureSparkContent(block) {
+    const rows = queryAllDeep(block, '.step-row').filter(el => (el.innerText || el.textContent || '').trim().length > 0);
+    if (rows.length > 0) {
+      let textLen = 0;
+      for (const r of rows) textLen += (r.innerText || r.textContent || '').trim().length;
+      return { count: rows.length, textLen };
+    }
+    const bodyNodes = queryAllDeep(block, '.thinking-collapsible:not(.collapsed), .steps-list').filter(
+      el => (el.innerText || el.textContent || '').trim().length > 0
+    );
+    let textLen = 0;
+    for (const n of bodyNodes) textLen += (n.innerText || n.textContent || '').trim().length;
+    return { count: bodyNodes.length, textLen };
+  }
+
+  function measureStdContent(block) {
+    const nodes = getStandardThoughtContentNodes(block);
+    let textLen = 0;
+    for (const n of nodes) textLen += (n.innerText || n.textContent || '').trim().length;
+    return { count: nodes.length, textLen };
+  }
+
+  async function pollUntilThoughtSettled(measureFn, maxMs = 1800, intervalMs = 75) {
+    const deadline = Date.now() + Math.max(0, maxMs);
+    let prev = null;
+    let stableTicks = 0;
+    while (Date.now() <= deadline) {
+      await sleep(intervalMs);
+      const cur = measureFn();
+      if (cur && cur.textLen > 0) {
+        if (prev && prev.count === cur.count && prev.textLen === cur.textLen) {
+          stableTicks++;
+          if (stableTicks >= 1) return cur;
+        } else {
+          stableTicks = 0;
+        }
+      }
+      prev = cur;
+    }
+    return measureFn();
+  }
+
+  function isSparkBlockCollapsed(block, header) {
+    if (header && header.getAttribute('aria-expanded') === 'false') return true;
+    if (queryAllDeep(block, '.thinking-collapsible.collapsed').length > 0) return true;
+    if (queryAllDeep(block, 'mat-expansion-panel:not(.mat-expanded)').length > 0) return true;
+    if (header && header.getAttribute('aria-expanded') !== 'true' && measureSparkContent(block).textLen === 0) {
+      return true;
+    }
+    return false;
+  }
+
+  async function expandAllThoughts(setStatus, opts = {}) {
+    const maxPollMs = Number.isFinite(opts.maxPollMs) ? opts.maxPollMs : 1800;
+    const pollIntervalMs = Number.isFinite(opts.pollIntervalMs) ? opts.pollIntervalMs : 75;
     const clickedToggles = [];
 
-    const sparkBlocks = filterOutNested(queryAllDeep(document, 'spark-thinking-steps, .spark-thinking-container'));
+    const sparkBlocks = filterOutNested(queryAllDeep(document, SPARK_BLOCK_SEL));
     let expandedSpark = 0;
     for (const block of sparkBlocks) {
-      const header = queryAllDeep(block, '.thinking-header.clickable, .thinking-header[aria-expanded]')[0];
-      if (!header) continue;
-      const isCollapsed =
-        header.getAttribute('aria-expanded') === 'false' ||
-        Boolean(queryAllDeep(block, '.thinking-collapsible.collapsed')[0]);
+      const header = queryAllDeep(block, SPARK_HEADER_SEL)[0];
+      if (header) {
+        const isCollapsed = isSparkBlockCollapsed(block, header);
+        if (isCollapsed) {
+          expandedSpark++;
+          if (typeof setStatus === 'function') setStatus(`Expanding steps (${expandedSpark}/${sparkBlocks.length})…`);
+          try { header.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch { /* ignore */ }
+          header.click();
+          clickedToggles.push(header);
+          await pollUntilThoughtSettled(() => measureSparkContent(block), maxPollMs, pollIntervalMs);
+        }
+      }
 
-      if (isCollapsed) {
-        expandedSpark++;
-        setStatus(`Expanding steps (${expandedSpark}/${sparkBlocks.length})…`);
-        try { header.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch { /* ignore */ }
-        header.click();
-        clickedToggles.push(header);
-        await sleep(220);
+      const nestedScopes = queryAllDeep(block, '.steps-list, .thinking-collapsible, .step-row');
+      const seenNested = new Set();
+      for (const scope of nestedScopes) {
+        const toggles = queryAllDeep(scope, NESTED_DISCLOSURE_SEL);
+        for (const toggle of toggles) {
+          if (toggle === header || seenNested.has(toggle)) continue;
+          if (toggle.closest && toggle.closest(NESTED_CHROME_EXCLUDE_SEL)) continue;
+          seenNested.add(toggle);
+          try { toggle.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch { /* ignore */ }
+          toggle.click();
+          clickedToggles.push(toggle);
+          await pollUntilThoughtSettled(() => measureSparkContent(block), Math.min(600, maxPollMs), pollIntervalMs);
+        }
       }
     }
 
-    const thoughtBlocks = filterOutNested(queryAllDeep(document, 'model-thoughts, .thoughts-container'));
+    const thoughtBlocks = filterOutNested(queryAllDeep(document, STD_THOUGHT_BLOCK_SEL))
+      .filter(el => !(el.closest && el.closest(SPARK_BLOCK_SEL)));
     let expandedStd = 0;
     for (const block of thoughtBlocks) {
       const btn = findStandardThoughtToggle(block);
       if (!btn) continue;
       if (isStandardThoughtCollapsed(block, btn)) {
         expandedStd++;
-        setStatus(`Expanding thinking (${expandedStd}/${thoughtBlocks.length})…`);
+        if (typeof setStatus === 'function') setStatus(`Expanding thinking (${expandedStd}/${thoughtBlocks.length})…`);
         try { btn.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch { /* ignore */ }
         btn.click();
         clickedToggles.push(btn);
-
-        const deadline = Date.now() + 2200;
-        while (Date.now() < deadline) {
-          await sleep(90);
-          if (getStandardThoughtContentNodes(block).length > 0) break;
-        }
+        await pollUntilThoughtSettled(() => measureStdContent(block), maxPollMs, pollIntervalMs);
       }
     }
 
-    if (clickedToggles.length > 0) await sleep(200);
     return clickedToggles;
   }
 
   async function restoreCollapsedThoughts(clickedToggles) {
-    for (const el of clickedToggles) {
+    if (!Array.isArray(clickedToggles)) return;
+    // LIFO order so nested child disclosures close before their parent headers
+    for (let i = clickedToggles.length - 1; i >= 0; i--) {
+      const el = clickedToggles[i];
       try {
-        if (document.contains(el)) el.click();
+        if (el && (el.isConnected || (document.contains && document.contains(el)))) {
+          el.click();
+        }
       } catch {
         // ignore
       }

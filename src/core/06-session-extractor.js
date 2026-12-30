@@ -1,3 +1,136 @@
+  const TERMINAL_SPARK_STATUS_RE = /^(?:complete|completed|finished)$/i;
+
+  function decodeHtmlEntitiesBasic(str) {
+    return String(str || '')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&');
+  }
+
+  function parseGeminiRouteMetadata(pathname = (typeof window !== 'undefined' && window.location ? window.location.pathname : '')) {
+    const stripped = String(pathname || '').replace(/^\/u\/\d+(?=\/|$)/, '').replace(/\/+$/, '') || '/';
+    let m;
+    if ((m = stripped.match(/^\/app\/([^/?#]+)/i))) return { routeKind: 'app', conversationId: m[1] };
+    if (/^\/app$/i.test(stripped)) return { routeKind: 'app', conversationId: '' };
+    if ((m = stripped.match(/^\/chat\/([^/?#]+)/i))) return { routeKind: 'chat', conversationId: m[1] };
+    if (/^\/chat$/i.test(stripped)) return { routeKind: 'chat', conversationId: '' };
+    if ((m = stripped.match(/^\/gem\/[^/?#]+\/([^/?#]+)/i))) return { routeKind: 'gem', conversationId: m[1] };
+    if (/^\/gem\//i.test(stripped)) return { routeKind: 'gem', conversationId: '' };
+    if ((m = stripped.match(/^\/share\/([^/?#]+)/i))) return { routeKind: 'share', conversationId: m[1] };
+    return { routeKind: 'unknown', conversationId: '' };
+  }
+
+  function detectGeminiSurfaceMode(routeKind, docRoot = document) {
+    if (routeKind === 'share' || queryAllDeep(docRoot, 'share-turn-viewer').length > 0) return 'share';
+    const sparkSel = typeof SPARK_BLOCK_SEL === 'string'
+      ? SPARK_BLOCK_SEL
+      : 'spark-thinking-steps, .spark-thinking-container, thinking-process, [data-test-id*="spark-thinking" i]';
+    const stdSel = typeof STD_THOUGHT_BLOCK_SEL === 'string'
+      ? STD_THOUGHT_BLOCK_SEL
+      : 'model-thoughts, thought-view, .thoughts-container, [data-test-id*="thoughts" i]';
+    if (queryAllDeep(docRoot, `${sparkSel}, [data-test-id*="task-progress" i], task-progress`).length > 0) {
+      return 'task';
+    }
+    if (
+      routeKind === 'chat' ||
+      queryAllDeep(docRoot, `${stdSel}, [data-test-id*="thinking-level" i], [aria-label*="Thinking level" i]`).length > 0
+    ) {
+      return 'chat';
+    }
+    if (
+      (routeKind === 'app' || routeKind === 'gem') &&
+      queryAllDeep(docRoot, 'user-query, model-response, response-container').length > 0
+    ) {
+      return 'chat';
+    }
+    return 'unknown';
+  }
+
+  function detectGeminiModelLabel(docRoot = document) {
+    const sel = 'bard-mode-switcher button, [data-test-id*="model" i] button, [data-test-id*="mode-switcher" i] button, button[data-test-id*="bard-mode" i], button[aria-label*="model" i], [class*="model-selector" i] button';
+    const labelRe = /\b(?:gemini|neon|carbon|helium|argon|pro|flash|ultra|thinking|deep\s*think|\d+\.\d+)\b/i;
+    const btns = queryAllDeep(docRoot, sel);
+    for (const btn of btns) {
+      if (btn.closest && btn.closest(`#${UI_ID}, #${MODAL_HOST_ID}, user-query, model-response, response-container, share-turn-viewer`)) {
+        continue;
+      }
+      const txt = extractCleanUiText(btn);
+      if (txt && txt.length < 40 && labelRe.test(txt)) {
+        return txt;
+      }
+    }
+    return '';
+  }
+
+  function computeThoughtStepRollup(rawSteps) {
+    const thoughtSteps = (rawSteps || [])
+      .filter(s => s && typeof s.text === 'string' && s.text.trim())
+      .map((s, idx) => ({
+        index: idx + 1,
+        kind: s.kind === 'tool' || s.kind === 'status' ? s.kind : 'thought',
+        text: cleanText(s.text),
+      }));
+    let toolStepCount = 0;
+    let thoughtStepCount = 0;
+    let estimatedToolRounds = 0;
+    let inToolGroup = false;
+    for (const s of thoughtSteps) {
+      if (s.kind === 'tool') {
+        toolStepCount++;
+        if (!inToolGroup) {
+          estimatedToolRounds++;
+          inToolGroup = true;
+        }
+      } else if (s.kind === 'thought') {
+        thoughtStepCount++;
+        inToolGroup = false;
+      } else {
+        inToolGroup = false;
+      }
+    }
+    return { thoughtSteps, toolStepCount, thoughtStepCount, estimatedToolRounds };
+  }
+
+  function computeTurnAuditMetrics(turn, turnIndex = 1) {
+    const plain = String(turn.plainText || '');
+    const thoughts = String(turn.thoughtsText || '');
+    const combined = thoughts ? `${plain}\n${thoughts}` : plain;
+    const html = String(turn.html || '');
+    const elicitationLabels = [];
+    const eRe = /<span class="lmdx-elicitation-text">([\s\S]*?)<\/span>/gi;
+    let em;
+    while ((em = eRe.exec(html)) !== null) {
+      const label = cleanText(decodeHtmlEntitiesBasic(em[1].replace(/<[^>]+>/g, '')));
+      if (label) elicitationLabels.push(label);
+    }
+    const inlineImgCount = (html.match(/<figure class="inline-figure">/g) || []).length;
+    const imageCount = (turn.images ? turn.images.length : 0) + inlineImgCount;
+    const codeBlockCount = (html.match(/<div class="code-card">/g) || []).length;
+    const tableCount = (html.match(/<table\b/gi) || []).length;
+    const unverifiedMatches = plain.match(/\bUNVERIFIED\b/g);
+    const words = plain.trim() ? plain.trim().split(/\s+/).length : 0;
+
+    return {
+      turnIndex,
+      charCount: plain.length,
+      wordCount: words,
+      thinkingChars: thoughts.length,
+      codeBlockCount,
+      tableCount,
+      imageCount,
+      elicitationLabels: elicitationLabels.length ? elicitationLabels : (Array.isArray(turn.elicitationLabels) ? turn.elicitationLabels : []),
+      signals: {
+        hasDecisionTrace: /\bAssumptions\s*:[\s\S]{1,1200}?\bRejected Interpretations\s*:[\s\S]{1,1200}?\bHard Stop Rule\s*:/i.test(plain),
+        hasCleanRoomHandoff: /(?:^|\n)\s*\[CLEAN-ROOM HANDOFF\]/i.test(plain),
+        hasCompactionMarker: /#+\s*Resuming from a compaction\b/i.test(combined),
+        hasDeviceDetachWarning: /\bis no longer connected\b|\bdevice change\b[\s\S]{0,160}\b(?:connected|folder|detach)/i.test(combined),
+        unverifiedCount: unverifiedMatches ? unverifiedMatches.length : 0,
+      },
+    };
+  }
+
   // =========================================================================
   // 6. Structured Turn Extraction (User + Attachments + Thoughts + Gemini)
   // =========================================================================
@@ -104,7 +237,7 @@
         ? `<p>${escapeHtml(plainFromDom).replace(/\n/g, '<br>')}</p>`
         : '';
 
-    return {
+    const userTurn = {
       role: 'user',
       html: finalHtml,
       plainText: plainFromDom,
@@ -114,19 +247,28 @@
       thoughtsText: '',
       thoughtsTitle: '',
       thoughtsStepCount: 0,
+      toolStepCount: 0,
+      thoughtStepCount: 0,
+      estimatedToolRounds: 0,
+      thoughtSteps: [],
     };
+    return { ...userTurn, ...computeTurnAuditMetrics(userTurn, 1) };
   }
 
   async function extractSparkThinking(container, imgCache, counters, expansionDefs = null) {
-    const sparkBlocks = filterOutNested(queryAllDeep(container, 'spark-thinking-steps, .spark-thinking-container'));
+    const sparkSel = typeof SPARK_BLOCK_SEL === 'string'
+      ? SPARK_BLOCK_SEL
+      : 'spark-thinking-steps, .spark-thinking-container, thinking-process, [data-test-id*="spark-thinking" i]';
+    const sparkBlocks = filterOutNested(queryAllDeep(container, sparkSel));
     if (!sparkBlocks.length) return null;
 
     let title = '';
     const stepItemsHtml = [];
     const stepTexts = [];
+    const steps = [];
 
     for (const block of sparkBlocks) {
-      const headerEl = queryAllDeep(block, '.thinking-header')[0];
+      const headerEl = queryAllDeep(block, '.thinking-header, mat-expansion-panel-header')[0];
       if (headerEl && !title) {
         title = cleanText(headerEl.getAttribute('aria-label') || headerEl.innerText || headerEl.textContent || '');
       }
@@ -134,7 +276,7 @@
       const rows = queryAllDeep(block, '.step-row');
       if (rows.length > 0) {
         for (const row of rows) {
-          const isToolStep = Boolean(row.querySelector('gem-icon, .step-icon, mat-icon'));
+          const hasToolIcon = Boolean(row.querySelector('gem-icon, .step-icon, mat-icon, [class*="step-icon" i]'));
           const textNode = row.querySelector('.step-text') || row;
           const tCtx = { allowThoughts: true, inlineContext: false, expansionDefs, imgCache, seenInlineImgs: new Set(), embeddedImageCount: 0 };
           const rowHtml = (await serializeNodeToHtml(textNode, tCtx)).trim();
@@ -142,10 +284,15 @@
           counters.images += tCtx.embeddedImageCount;
           if (!rowHtml && !rowTxt) continue;
 
+          const stepKind = (hasToolIcon && TERMINAL_SPARK_STATUS_RE.test(rowTxt))
+            ? 'status'
+            : (hasToolIcon ? 'tool' : 'thought');
+          const isToolVisual = hasToolIcon;
+          steps.push({ kind: stepKind, text: rowTxt });
           stepTexts.push(rowTxt);
           stepItemsHtml.push(
-            `<li class="spark-step ${isToolStep ? 'spark-step-tool' : 'spark-step-thought'}">` +
-            `<span class="spark-step-dot" aria-hidden="true">${isToolStep ? '⚙' : '•'}</span>` +
+            `<li class="spark-step ${isToolVisual ? 'spark-step-tool' : 'spark-step-thought'}">` +
+            `<span class="spark-step-dot" aria-hidden="true">${isToolVisual ? '⚙' : '•'}</span>` +
             `<div class="spark-step-body">${rowHtml || escapeHtml(rowTxt)}</div>` +
             `</li>`
           );
@@ -158,6 +305,10 @@
           const txt = cleanText(collapsible.innerText || collapsible.textContent || '');
           counters.images += tCtx.embeddedImageCount;
           if (h || txt) {
+            const segs = txt.split(/\n{2,}|\n/).map(s => cleanText(s)).filter(Boolean);
+            for (const seg of (segs.length ? segs : [txt])) {
+              steps.push({ kind: 'thought', text: seg });
+            }
             stepTexts.push(txt);
             stepItemsHtml.push(`<li class="spark-step"><div class="spark-step-body">${h || escapeHtml(txt)}</div></li>`);
           }
@@ -171,27 +322,64 @@
       title: title || 'Gemini Thinking & Steps',
       html: `<ol class="spark-steps-list">${stepItemsHtml.join('')}</ol>`,
       text: cleanText(stepTexts.join('\n')),
-      stepCount: stepItemsHtml.length,
+      steps,
+      stepCount: steps.length,
     };
   }
 
   async function extractStandardThinking(container, imgCache, counters, expansionDefs = null) {
-    const thoughtBlocks = filterOutNested(queryAllDeep(container, 'model-thoughts, .thoughts-container'));
+    const sparkSel = typeof SPARK_BLOCK_SEL === 'string'
+      ? SPARK_BLOCK_SEL
+      : 'spark-thinking-steps, .spark-thinking-container, thinking-process, [data-test-id*="spark-thinking" i]';
+    const stdSel = typeof STD_THOUGHT_BLOCK_SEL === 'string'
+      ? STD_THOUGHT_BLOCK_SEL
+      : 'model-thoughts, thought-view, .thoughts-container, [data-test-id*="thoughts" i]';
+    const thoughtBlocks = filterOutNested(queryAllDeep(container, stdSel))
+      .filter(el => !(el.closest && el.closest(sparkSel)));
     if (!thoughtBlocks.length) return null;
 
     const htmlParts = [];
     const textParts = [];
+    const steps = [];
 
     for (const tb of thoughtBlocks) {
       const contentNodes = getStandardThoughtContentNodes(tb);
-      for (const target of contentNodes) {
+      const targets = contentNodes.length ? contentNodes : [];
+      if (!targets.length) {
+        const directTxt = cleanText(extractCleanUiText(tb, { skipActionChrome: true }));
+        if (directTxt) {
+          htmlParts.push(`<p>${escapeHtml(directTxt).replace(/\n/g, '<br>')}</p>`);
+          textParts.push(directTxt);
+          for (const seg of directTxt.split(/\n{2,}|\n/).map(s => cleanText(s)).filter(Boolean)) {
+            steps.push({ kind: 'thought', text: seg });
+          }
+        }
+        continue;
+      }
+
+      for (const target of targets) {
         const tCtx = { allowThoughts: true, inlineContext: false, expansionDefs, imgCache, seenInlineImgs: new Set(), embeddedImageCount: 0 };
         const tHtml = (await serializeNodeToHtml(target, tCtx)).trim();
         const tTxt = cleanText(target.innerText || target.textContent || '');
         counters.images += tCtx.embeddedImageCount;
-        if (tHtml || tTxt) {
-          htmlParts.push(tHtml || `<p>${escapeHtml(tTxt).replace(/\n/g, '<br>')}</p>`);
-          textParts.push(tTxt);
+        if (!tHtml && !tTxt) continue;
+        htmlParts.push(tHtml || `<p>${escapeHtml(tTxt).replace(/\n/g, '<br>')}</p>`);
+        textParts.push(tTxt);
+
+        const blockEls = filterOutNested(queryAllDeep(target, 'p, li, blockquote, pre, h1, h2, h3, h4'));
+        let addedSeg = false;
+        for (const bEl of blockEls) {
+          const seg = cleanText(bEl.innerText || bEl.textContent || '');
+          if (seg) {
+            steps.push({ kind: 'thought', text: seg });
+            addedSeg = true;
+          }
+        }
+        if (!addedSeg && tTxt) {
+          const segs = tTxt.split(/\n{2,}/).map(s => cleanText(s)).filter(Boolean);
+          for (const seg of (segs.length ? segs : [tTxt])) {
+            steps.push({ kind: 'thought', text: seg });
+          }
         }
       }
     }
@@ -202,7 +390,8 @@
       title: 'Gemini Thinking Process',
       html: htmlParts.join('\n'),
       text: cleanText(textParts.join('\n\n')),
-      stepCount: 0,
+      steps,
+      stepCount: steps.length,
     };
   }
 
@@ -213,27 +402,31 @@
     let thoughtsTitle = '';
     let thoughtsHtml = '';
     let thoughtsText = '';
-    let thoughtsStepCount = 0;
+    let rawSteps = [];
 
     if (sparkThoughts && stdThoughts) {
       thoughtsTitle = sparkThoughts.title;
       thoughtsHtml = sparkThoughts.html + '\n' + stdThoughts.html;
       thoughtsText = cleanText(sparkThoughts.text + '\n\n' + stdThoughts.text);
-      thoughtsStepCount = sparkThoughts.stepCount;
+      rawSteps = [...(sparkThoughts.steps || []), ...(stdThoughts.steps || [])];
     } else if (sparkThoughts) {
       thoughtsTitle = sparkThoughts.title;
       thoughtsHtml = sparkThoughts.html;
       thoughtsText = sparkThoughts.text;
-      thoughtsStepCount = sparkThoughts.stepCount;
+      rawSteps = sparkThoughts.steps || [];
     } else if (stdThoughts) {
       thoughtsTitle = stdThoughts.title;
       thoughtsHtml = stdThoughts.html;
       thoughtsText = stdThoughts.text;
+      rawSteps = stdThoughts.steps || [];
     }
+
+    const stepRollup = computeThoughtStepRollup(rawSteps);
+    const thoughtsStepCount = stepRollup.thoughtSteps.length;
 
     if (thoughtsText) counters.thoughts++;
 
-    const thoughtAncestorSel = 'model-thoughts, thought-content, .thoughts-container, spark-thinking-steps, .spark-thinking-container';
+    const thoughtAncestorSel = 'model-thoughts, thought-view, thought-content, .thoughts-container, spark-thinking-steps, .spark-thinking-container, thinking-process, [data-test-id*="spark-thinking" i], [data-test-id*="thoughts" i]';
     let contentBlocks = queryAllDeep(container, 'message-content').filter(el => !el.closest(thoughtAncestorSel));
     if (!contentBlocks.length) {
       contentBlocks = queryAllDeep(container, '.markdown, .model-response-text').filter(
@@ -273,7 +466,7 @@
       counters.images++;
     }
 
-    return {
+    const modelTurn = {
       role: 'model',
       html: htmlParts.join('\n'),
       plainText: cleanText(textParts.join('\n\n')),
@@ -283,7 +476,12 @@
       thoughtsText,
       thoughtsTitle,
       thoughtsStepCount,
+      toolStepCount: stepRollup.toolStepCount,
+      thoughtStepCount: stepRollup.thoughtStepCount,
+      estimatedToolRounds: stepRollup.estimatedToolRounds,
+      thoughtSteps: stepRollup.thoughtSteps,
     };
+    return { ...modelTurn, ...computeTurnAuditMetrics(modelTurn, 1) };
   }
 
   async function extractSessionData(setStatus, expansionDefs = null) {
@@ -328,26 +526,36 @@
       }
     }
 
+    const indexedTurns = turns.map((t, idx) => ({ ...t, ...computeTurnAuditMetrics(t, idx + 1) }));
+    const { routeKind, conversationId } = parseGeminiRouteMetadata(window.location.pathname);
+    const surfaceMode = detectGeminiSurfaceMode(routeKind, document);
+    const modelLabel = detectGeminiModelLabel(document);
+
     const title = (document.title || 'Gemini Session')
       .replace(/\s*[-|–—]\s*Google Gemini.*$/i, '')
       .replace(/^\s*Gemini\s*[-|–—]?\s*/i, '')
       .trim() || 'Gemini Session';
 
     return {
-      schemaVersion: '1.4',
+      schemaVersion: typeof SCHEMA_VERSION === 'string' ? SCHEMA_VERSION : '1.5',
+      exporterVersion: typeof EXPORTER_VERSION === 'string' ? EXPORTER_VERSION : '1.8.0',
+      conversationId,
+      routeKind,
+      surfaceMode,
+      modelLabel,
       title,
       sourceUrl: window.location.href,
       exportedAt: new Date().toISOString(),
       privacyScrubbed: false,
       stats: {
-        totalTurns: turns.length,
-        userTurns: turns.filter(t => t.role === 'user').length,
-        modelTurns: turns.filter(t => t.role === 'model').length,
+        totalTurns: indexedTurns.length,
+        userTurns: indexedTurns.filter(t => t.role === 'user').length,
+        modelTurns: indexedTurns.filter(t => t.role === 'model').length,
         thinkingPanels: counters.thoughts,
         embeddedImages: counters.images,
         attachedFiles: counters.files,
       },
-      turns,
+      turns: indexedTurns,
     };
   }
 

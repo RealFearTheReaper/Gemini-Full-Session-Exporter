@@ -2,7 +2,7 @@
   // 13B. Floating Toolbar Tooltip & Drag-Reposition Controllers
   // =========================================================================
 
-  function createBarTooltipController({ shadow, tipEl, popover, handoffMenu, isDragging }) {
+  function createBarTooltipController({ shadow, tipEl, popover, handoffMenu, isDragging, signal }) {
     let tipTimer = null;
     let tipHideTimer = null;
     let activeTipTrigger = null;
@@ -93,6 +93,11 @@
       if (t && t.matches(':focus-visible')) show(t, true);
     });
     shadow.addEventListener('focusout', () => hide(true));
+    const onScrollDismiss = () => hide(true);
+    shadow.addEventListener('scroll', onScrollDismiss, { passive: true, capture: true });
+    shadow.addEventListener('wheel', onScrollDismiss, { passive: true });
+    window.addEventListener('scroll', onScrollDismiss, { passive: true, capture: true, signal });
+    window.addEventListener('wheel', onScrollDismiss, { passive: true, signal });
 
     return {
       show,
