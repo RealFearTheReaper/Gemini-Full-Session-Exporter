@@ -19,11 +19,13 @@ import http from 'node:http';
 import vm from 'node:vm';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { readVersions } from './build.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const REPO_DIR = path.resolve(path.dirname(__filename), '..');
 const USERSCRIPT_PATH = path.join(REPO_DIR, 'gemini-full-session-exporter.user.js');
 const MV3_DIR = path.join(REPO_DIR, 'dist', 'chrome-mv3');
+const GOLDEN_DOM_FIXTURE_PATH = path.join(REPO_DIR, 'tests', 'fixtures', 'real-dom', 'gemini-angular-task-turn.html');
 
 function resolveChrome() {
   if (process.env.CHROME_BIN) return process.env.CHROME_BIN;
@@ -297,6 +299,39 @@ function buildPopupHarnessHtml() {
   return rawHtml.replace('<script src="popup.js"></script>', `${mockChrome}\n  <script src="/popup.js"></script>`);
 }
 
+function buildGoldenDomHostHtml() {
+  const fixtureBody = fs.readFileSync(GOLDEN_DOM_FIXTURE_PATH, 'utf8');
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Angular Closure Replay - Google Gemini</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #131314; color: #e3e3e3; padding: 16px 16px 120px; overflow-x: hidden; }
+  user-query, model-response { display: block; max-width: 760px; margin: 0 auto 14px; padding: 12px 16px; border-radius: 12px; background: #1e1f20; overflow-wrap: anywhere; }
+  user-query { background: #263142; }
+</style>
+</head>
+<body>
+  ${fixtureBody}
+  <script>
+    window.__gmShareUploads = [];
+    window.GM_xmlhttpRequest = opts => {
+      if (opts.method === 'POST') {
+        window.__gmShareUploads.push({ url: opts.url, headers: opts.headers, data: opts.data });
+        setTimeout(() => opts.onload?.({ status: 200, responseText: JSON.stringify({ url: 'https://share.example.com/s/golden01' }) }), 20);
+      } else {
+        setTimeout(() => opts.onerror?.(), 10);
+      }
+    };
+  </script>
+  <script src="/userscript.js"></script>
+</body>
+</html>`;
+}
+
 function startFixtureServer(archiveHtml) {
   const userscript = fs.readFileSync(USERSCRIPT_PATH, 'utf8');
   const contentJs = fs.readFileSync(path.join(MV3_DIR, 'content.js'), 'utf8');
@@ -309,6 +344,12 @@ function startFixtureServer(archiveHtml) {
         'Content-Security-Policy': "require-trusted-types-for 'script'",
       });
       res.end(buildGeminiHostHtml(false));
+    } else if (urlPath === '/app/golden-dom') {
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': "require-trusted-types-for 'script'",
+      });
+      res.end(buildGoldenDomHostHtml());
     } else if (urlPath === '/app-mv3') {
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
@@ -343,6 +384,14 @@ function startFixtureServer(archiveHtml) {
       }
     } else if (urlPath === '/archive.html') {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(archiveHtml);
+    } else if (urlPath === '/archive-sandboxed.html') {
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Security-Policy': 'sandbox allow-scripts allow-downloads allow-popups allow-popups-to-escape-sandbox',
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer',
+      });
       res.end(archiveHtml);
     } else {
       res.writeHead(404); res.end('not found');
@@ -441,7 +490,7 @@ async function launchChrome(userDataDir) {
   if (!port) { proc.kill(); throw new Error(`Chrome CDP port timeout: ${stderrText}`); }
   const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
   const pageTarget = targets.find(t => t.type === 'page') || targets[0];
-  return { proc, wsUrl: pageTarget.webSocketDebuggerUrl };
+  return { proc, port, wsUrl: pageTarget.webSocketDebuggerUrl };
 }
 
 function assertOk(cond, msg) {
@@ -480,14 +529,21 @@ async function runAudit(outDir) {
   let cdp = null;
 
   try {
+    const { version: expectedVersion } = readVersions();
     const launched = await launchChrome(tempDir);
     proc = launched.proc;
+    const debugPort = launched.port;
     cdp = new CdpClient(launched.wsUrl);
     await cdp.connect();
     await cdp.send('Page.enable');
     await cdp.send('Runtime.enable');
     const pageErrors = [];
-    cdp.on('Runtime.exceptionThrown', p => pageErrors.push(p?.exceptionDetails?.exception?.description || p?.exceptionDetails?.text || 'exception'));
+    const runtimeExceptions = [];
+    cdp.on('Runtime.exceptionThrown', p => {
+      const desc = p?.exceptionDetails?.exception?.description || p?.exceptionDetails?.text || 'exception';
+      pageErrors.push(desc);
+      runtimeExceptions.push(desc);
+    });
     cdp.on('Runtime.consoleAPICalled', p => {
       if (p?.type === 'error') pageErrors.push((p.args || []).map(a => a.value || a.description || '').join(' '));
     });
@@ -587,10 +643,66 @@ async function runAudit(outDir) {
       };
     })()`);
     assertOk(popOpen.open && popOpen.inBounds, 'settings popover failed to open within viewport');
-    assertOk(popOpen.verTxt === 'v1.8.1', `F-01 expected .pop-ver v1.8.1, got ${popOpen.verTxt}`);
+    assertOk(popOpen.verTxt === `v${expectedVersion}`, `F-01 expected .pop-ver v${expectedVersion}, got ${popOpen.verTxt}`);
     assertOk(popOpen.noVScroll, `F-08 desktop Export Settings must fit without vertical scrollbar: ${JSON.stringify(popOpen)}`);
     await saveShot(cdp, outDir, 'toolbar_1280x900_settings_open');
     await cdp.pressKey('Escape');
+
+    // F-01: 2-target cross-window native StorageEvent triggers amber Reload for v1.8.9 pill in Tab A
+    {
+      const { targetId: tabBId } = await cdp.send('Target.createTarget', { url: `${baseUrl}/app` });
+      let cdpB = null;
+      try {
+        let tabBWsUrl = '';
+        for (let i = 0; i < 30; i++) {
+          const list = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json();
+          const found = list.find(t => t.id === tabBId && t.webSocketDebuggerUrl);
+          if (found) { tabBWsUrl = found.webSocketDebuggerUrl; break; }
+          await new Promise(r => setTimeout(r, 100));
+        }
+        assertOk(Boolean(tabBWsUrl), 'F-01 Tab B WebSocket debugger URL not found');
+        cdpB = new CdpClient(tabBWsUrl);
+        await cdpB.connect();
+        await cdpB.send('Page.enable');
+        await cdpB.send('Runtime.enable');
+        for (let i = 0; i < 25; i++) {
+          const ready = await cdpB.evalExpr(`Boolean(document.getElementById('vm-gemini-full-export-bar')?.shadowRoot)`);
+          if (ready) break;
+          await new Promise(r => setTimeout(r, 80));
+        }
+        await cdpB.evalExpr(`localStorage.setItem('vm_gemini_exporter_latest_ver_v1', '1.8.9')`);
+
+        let reloadPill = null;
+        const pillDeadline = Date.now() + 2000;
+        while (Date.now() < pillDeadline) {
+          reloadPill = await cdp.evalExpr(`(() => {
+            const sr = document.getElementById('vm-gemini-full-export-bar')?.shadowRoot;
+            const btn = sr?.querySelector('.btn-reload');
+            if (!btn || btn.offsetParent === null) return null;
+            return { text: btn.textContent, tip: btn.getAttribute('data-tip') || '' };
+          })()`);
+          if (reloadPill) break;
+          await new Promise(r => setTimeout(r, 60));
+        }
+        assertOk(
+          reloadPill && reloadPill.text === 'Reload for v1.8.9' && reloadPill.tip.includes('Newer exporter v1.8.9 is installed'),
+          `F-01 cross-tab StorageEvent did not render Reload for v1.8.9 pill: ${JSON.stringify(reloadPill)}`
+        );
+      } finally {
+        if (cdpB) cdpB.close();
+        await cdp.send('Target.closeTarget', { targetId: tabBId }).catch(() => {});
+        await cdp.evalExpr(`(() => {
+          localStorage.setItem('vm_gemini_exporter_latest_ver_v1', '${expectedVersion}');
+          const sr = document.getElementById('vm-gemini-full-export-bar')?.shadowRoot;
+          const btn = sr?.querySelector('.btn-reload');
+          const slot = btn?.parentElement;
+          if (slot) {
+            slot.textContent = '';
+            slot.style.display = 'none';
+          }
+        })()`);
+      }
+    }
 
     // --- 1B. Live Share Preview Modal (Trusted Types CSP, 1280x900 + 390x844) ---
     await cdp.realClick(cleanRect.x, cleanRect.y); // Turn Clean OFF before Share so initial preview shows full thinking
@@ -643,6 +755,8 @@ async function runAudit(outDir) {
         overflowX: document.documentElement.scrollWidth - window.innerWidth,
         dlgInBounds: dlgRect.left >= 0 && dlgRect.right <= window.innerWidth && dlgRect.top >= 0 && dlgRect.bottom <= window.innerHeight,
         kpiText: sr.querySelector('.spm-kpis').textContent,
+        totalThinkingPanels: sr.querySelectorAll('details.spm-thinking, details.thinking-panel').length,
+        openThinkingPanels: sr.querySelectorAll('details.spm-thinking[open], details.thinking-panel[open]').length,
       };
     })()`);
     assertOk(spmDesk.uploadsBefore === 0, 'Share uploaded before user clicked Upload & Copy Link');
@@ -651,6 +765,7 @@ async function runAudit(outDir) {
     assertOk(spmDesk.tipPE === 'none', 'closed #spmTooltip must be pointer-events: none');
     assertOk(spmDesk.hitFails.length === 0, `Share Preview modal hit-test fails: ${spmDesk.hitFails.join(', ')}`);
     assertOk(spmDesk.overflowX <= 0 && spmDesk.dlgInBounds, `Share Preview desktop overflow/bounds fail: ${JSON.stringify(spmDesk)}`);
+    assertOk(spmDesk.totalThinkingPanels > 0 && spmDesk.openThinkingPanels === 0, `F-07 expected Share Preview thinking panels collapsed by default, got ${JSON.stringify(spmDesk)}`);
     await saveShot(cdp, outDir, 'share_preview_1280x900_normal');
 
     // F-03: Strip Tool Approvals (2) one-tap button removes both approval turns and Undo restores them
@@ -680,7 +795,7 @@ async function runAudit(outDir) {
     const afterUndoStrip = await cdp.evalExpr(`document.getElementById('vm-gemini-share-preview-host').shadowRoot.querySelectorAll('.spm-card').length`);
     assertOk(afterUndoStrip === 106, `F-03 expected 106 cards after Undo, got ${afterUndoStrip}`);
 
-    // Gate 4 tooltip check inside modal
+    // Gate 4 + F-06 tooltip check inside modal (hover, Escape dismissal, and .spm-body capture-phase scroll dismissal)
     const spmScrubRect = await cdp.evalExpr(`(() => {
       const sr = document.getElementById('vm-gemini-share-preview-host').shadowRoot;
       const r = sr.querySelector('.spm-safe').getBoundingClientRect();
@@ -693,6 +808,18 @@ async function runAudit(outDir) {
     await cdp.pressKey('Escape');
     const spmStillOpen = await cdp.evalExpr(`Boolean(document.getElementById('vm-gemini-share-preview-host'))`);
     assertOk(spmStillOpen, 'Escape closed modal instead of open tooltip first');
+
+    await cdp.hoverAt(0, 0);
+    await cdp.hoverAt(spmScrubRect.x, spmScrubRect.y);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 340))`);
+    const spmTipBeforeScroll = await cdp.evalExpr(`document.getElementById('vm-gemini-share-preview-host').shadowRoot.getElementById('spmTooltip').classList.contains('open')`);
+    assertOk(spmTipBeforeScroll, 'F-06 Share Preview tooltip did not reopen on .spm-safe before scroll test');
+    const spmTipAfterScroll = await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-share-preview-host').shadowRoot;
+      sr.querySelector('.spm-body').dispatchEvent(new Event('scroll'));
+      return sr.getElementById('spmTooltip').classList.contains('open');
+    })()`);
+    assertOk(!spmTipAfterScroll, 'F-06 .spm-body scroll event did not dismiss #spmTooltip immediately');
 
     // Delete card #1 (User), Remove Pair on next User card, then Shift+Click 3 cards to reveal batch bar
     const delFirst = await cdp.evalExpr(`(() => {
@@ -954,11 +1081,26 @@ async function runAudit(outDir) {
     })()`);
     assertOk(emptyAppCheck.every(x => x.ad === 'true' && x.tip.includes('Open or start a Gemini conversation')), `F-05 empty /app aria-disabled failed: ${JSON.stringify(emptyAppCheck)}`);
 
-    // --- 3. MV3 Content Script smoke mount ---
+    // --- 3. MV3 Content Script smoke mount + F-01 context-invalidation Reload Tab pill ---
     await setViewport(cdp, 1280, 900, false);
     await navigate(cdp, `${baseUrl}/app-mv3`);
     const mv3Mounted = await cdp.evalExpr(`Boolean(document.getElementById('vm-gemini-full-export-bar')?.shadowRoot?.querySelector('.bar'))`);
     assertOk(mv3Mounted, 'MV3 content.js did not mount Shadow DOM toolbar');
+    const mv3InvalidExcBase = runtimeExceptions.length;
+    const mv3InvalidPill = await cdp.evalExpr(`(() => {
+      window.chrome.runtime.id = undefined;
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new StorageEvent('storage', { key: 'vm_gemini_exporter_latest_ver_v1', newValue: '1.8.9' }));
+      const sr = document.getElementById('vm-gemini-full-export-bar')?.shadowRoot;
+      const btn = sr?.querySelector('.btn-reload');
+      if (!btn || btn.offsetParent === null) return null;
+      return { text: btn.textContent, tip: btn.getAttribute('data-tip') || '' };
+    })()`);
+    assertOk(
+      mv3InvalidPill && mv3InvalidPill.text === 'Reload Tab' && mv3InvalidPill.tip.includes('Extension was updated in Chrome'),
+      `F-01 MV3 context-invalidated Reload Tab pill failed: ${JSON.stringify(mv3InvalidPill)}`
+    );
+    assertOk(runtimeExceptions.length === mv3InvalidExcBase, `F-01 MV3 invalidation threw uncaught exceptions: ${runtimeExceptions.slice(mv3InvalidExcBase).join(' ; ')}`);
 
     // --- 3B. SPA Route Visibility & Live Clean Meter (Userscript + MV3) ---
     async function verifySpaAndLiveMeter(routePath, label, captureMobileShot) {
@@ -1301,10 +1443,208 @@ async function runAudit(outDir) {
     await cdp.evalExpr(`new Promise(r => setTimeout(r, 100))`);
     await saveShot(cdp, outDir, 'archive_390x844_rich_dark');
 
+    // --- 5B. F-02 Real CleanRoom Share SANDBOX_CSP Opaque-Origin Route (/archive-sandboxed.html) ---
+    await setViewport(cdp, 1280, 900, false);
+    const sbExcStart = runtimeExceptions.length;
+    const sbErrStart = pageErrors.length;
+    await navigate(cdp, `${baseUrl}/archive-sandboxed.html`);
+    const sbOrigin = await cdp.evalExpr(`window.origin`);
+    assertOk(sbOrigin === 'null', `F-02 expected opaque window.origin === 'null' under SANDBOX_CSP, got ${sbOrigin}`);
+
+    // Theme toggle, keyword filter, collapse/thinking toggles under opaque null origin
+    const sbThemePt = await cdp.evalExpr(`(() => { const r = document.getElementById('themeBtn').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    await cdp.realClick(sbThemePt.x, sbThemePt.y);
+    const sbThemeAfter1 = await cdp.evalExpr(`document.documentElement.getAttribute('data-theme')`);
+    assertOk(sbThemeAfter1 === 'light', `F-02 sandboxed theme toggle failed: ${sbThemeAfter1}`);
+    await cdp.realClick(sbThemePt.x, sbThemePt.y);
+
+    const sbControlsRes = await cdp.evalExpr(`(() => {
+      const s = document.getElementById('searchInput');
+      s.value = 'Volozh';
+      s.dispatchEvent(new Event('input', { bubbles: true }));
+      const statusWhileFiltered = document.getElementById('filterStatus').textContent;
+      document.getElementById('clearFilterBtn').click();
+      document.getElementById('toggleCardsBtn').click();
+      const cardsCollapsed = document.querySelectorAll('details.turn[open]').length;
+      document.getElementById('toggleThoughtsBtn').click();
+      const thoughtsOpened = document.querySelectorAll('details.thinking-panel[open]').length;
+      document.getElementById('toggleThoughtsBtn').click();
+      return { statusWhileFiltered, cardsCollapsed, thoughtsOpened };
+    })()`);
+    assertOk(
+      sbControlsRes.statusWhileFiltered.startsWith('1 of ') && sbControlsRes.cardsCollapsed === 0 && sbControlsRes.thoughtsOpened > 0,
+      `F-02 sandboxed filter/collapse/thinking controls failed: ${JSON.stringify(sbControlsRes)}`
+    );
+
+    // Code copy & elicitation copy under opaque null origin (execCommand('copy') fallback)
+    const sbCopyCodePt = await cdp.evalExpr(`(() => {
+      const btn = document.querySelector('[data-copy-code]');
+      btn.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const r = btn.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await cdp.realClick(sbCopyCodePt.x, sbCopyCodePt.y);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 80))`);
+    const sbCodeBtnTxt = await cdp.evalExpr(`document.querySelector('[data-copy-code]').textContent`);
+    assertOk(sbCodeBtnTxt === 'Copied', `F-02 sandboxed code copy fallback failed: ${sbCodeBtnTxt}`);
+
+    const sbElicitPt = await cdp.evalExpr(`(() => {
+      const btn = document.querySelector('[data-copy-prompt]');
+      btn.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const r = btn.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await cdp.realClick(sbElicitPt.x, sbElicitPt.y);
+    await cdp.evalExpr(`new Promise(r => setTimeout(r, 80))`);
+    const sbElicitTxt = await cdp.evalExpr(`document.querySelector('[data-copy-prompt] .lmdx-elicitation-arrow')?.textContent || ''`);
+    assertOk(sbElicitTxt.includes('Copied prompt'), `F-02 sandboxed elicitation copy fallback failed: ${sbElicitTxt}`);
+
+    // Real pointer click on #printBtn with ZERO window.print monkey-patching -> #printNotice reveals within <= 360ms
+    await cdp.evalExpr(`window.scrollTo(0, 0)`);
+    const sbPrintPt = await cdp.evalExpr(`(() => {
+      const r = document.getElementById('printBtn').getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await cdp.realClick(sbPrintPt.x, sbPrintPt.y);
+    let sbNoticeVisible = false;
+    const sbPrintStart = Date.now();
+    while (Date.now() - sbPrintStart <= 360) {
+      sbNoticeVisible = await cdp.evalExpr(`!document.getElementById('printNotice').hidden`);
+      if (sbNoticeVisible) break;
+      await new Promise(r => setTimeout(r, 30));
+    }
+    assertOk(sbNoticeVisible, 'F-02 real SANDBOX_CSP #printBtn click did not reveal #printNotice within <= 360ms');
+    await cdp.pressKey('Escape');
+    const sbNoticeDismissed = await cdp.evalExpr(`document.getElementById('printNotice').hidden`);
+    assertOk(sbNoticeDismissed, 'F-02 Escape did not dismiss #printNotice on /archive-sandboxed.html');
+    assertOk(
+      runtimeExceptions.length === sbExcStart && !pageErrors.slice(sbErrStart).some(e => /SecurityError|Uncaught/i.test(e)),
+      `F-02 /archive-sandboxed.html threw SecurityError or runtime exception: ${pageErrors.slice(sbErrStart).join(' ; ')}`
+    );
+
+    // --- 6. Golden-DOM Angular/Closure Fixture Replay under Trusted Types CSP (/app/golden-dom) ---
+    await setViewport(cdp, 1280, 900, false);
+    const goldenExcStart = runtimeExceptions.length;
+    await navigate(cdp, `${baseUrl}/app/golden-dom`);
+    const goldenToolbarOk = await cdp.evalExpr(`Boolean(document.getElementById('vm-gemini-full-export-bar')?.shadowRoot?.querySelector('.bar'))`);
+    assertOk(goldenToolbarOk, 'Golden-DOM fixture failed to mount toolbar under Trusted Types CSP');
+
+    // Configure share endpoint and open Share Preview to run full live session extractor + Trusted-Types modal mount
+    const goldenSetPt = await cdp.evalExpr(`(() => {
+      const r = document.getElementById('vm-gemini-full-export-bar').shadowRoot.querySelector('button[aria-label="Open export settings"]').getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await cdp.realClick(goldenSetPt.x, goldenSetPt.y);
+    await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-full-export-bar').shadowRoot;
+      const urlInp = sr.getElementById('vm-share-endpoint');
+      const tokInp = sr.getElementById('vm-share-token');
+      urlInp.value = 'https://share.example.com';
+      urlInp.dispatchEvent(new Event('input', { bubbles: true }));
+      tokInp.value = 'golden-tok';
+      tokInp.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`);
+    await cdp.pressKey('Escape');
+
+    const goldenSharePt = await cdp.evalExpr(`(() => {
+      const r = document.getElementById('vm-gemini-full-export-bar').shadowRoot.querySelector('button[aria-label="Upload HTML and copy share link"]').getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await cdp.realClick(goldenSharePt.x, goldenSharePt.y);
+
+    let goldenModalOpen = false;
+    for (let i = 0; i < 60; i++) {
+      goldenModalOpen = await cdp.evalExpr(`Boolean(document.getElementById('vm-gemini-share-preview-host')?.shadowRoot?.querySelector('.spm-dialog'))`);
+      if (goldenModalOpen) break;
+      await new Promise(r => setTimeout(r, 100));
+    }
+    assertOk(goldenModalOpen, 'Golden-DOM Share Preview modal failed to open under Trusted Types CSP');
+
+    const goldenModalAudit = await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-share-preview-host').shadowRoot;
+      const stripBtn = Array.from(sr.querySelectorAll('.spm-controls-row button')).find(b => b.textContent.startsWith('Strip Tool Approvals'));
+      const bodyButtons = Array.from(sr.querySelectorAll('.spm-card-body button')).map(b => b.textContent.trim());
+      return {
+        cards: sr.querySelectorAll('.spm-card').length,
+        stripBtnText: stripBtn ? stripBtn.textContent : '',
+        expansions: sr.querySelectorAll('.expansion-term[data-has-def]').length,
+        timelineItems: sr.querySelectorAll('.lmdx-timeline-item').length,
+        sourceChips: sr.querySelectorAll('.source-chip').length,
+        elicitations: sr.querySelectorAll('.lmdx-elicitation-card[data-copy-prompt]').length,
+        leakedApprovalBtns: bodyButtons.filter(t => /allow once|allow for this chat|don't allow/i.test(t)),
+      };
+    })()`);
+    assertOk(goldenModalAudit.cards === 6, `Golden-DOM expected 6 turns, got ${goldenModalAudit.cards}`);
+    assertOk(goldenModalAudit.stripBtnText === 'Strip Tool Approvals (2)', `Golden-DOM expected Strip Tool Approvals (2), got "${goldenModalAudit.stripBtnText}"`);
+    assertOk(goldenModalAudit.expansions >= 1, `Golden-DOM expected >= 1 inline expansion with definition, got ${goldenModalAudit.expansions}`);
+    assertOk(goldenModalAudit.timelineItems === 2, `Golden-DOM expected 2 timeline items, got ${goldenModalAudit.timelineItems}`);
+    assertOk(goldenModalAudit.sourceChips === 2, `Golden-DOM expected 2 source chips (0 elicitations demoted), got ${goldenModalAudit.sourceChips}`);
+    assertOk(goldenModalAudit.elicitations === 3, `Golden-DOM expected 3 elicitation copy cards, got ${goldenModalAudit.elicitations}`);
+    assertOk(goldenModalAudit.leakedApprovalBtns.length === 0, `Golden-DOM leaked tool-approval buttons: ${goldenModalAudit.leakedApprovalBtns.join(', ')}`);
+
+    // Upload from Share Preview and verify exported HTML + embedded schemaVersion 1.5 telemetry
+    const goldenUpPt = await cdp.evalExpr(`(() => {
+      const sr = document.getElementById('vm-gemini-share-preview-host').shadowRoot;
+      const r = Array.from(sr.querySelectorAll('.spm-footer button')).find(b => b.textContent.startsWith('Upload')).getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`);
+    await cdp.realClick(goldenUpPt.x, goldenUpPt.y);
+    for (let i = 0; i < 30; i++) {
+      const sent = await cdp.evalExpr(`window.__gmShareUploads.length === 1`);
+      if (sent) break;
+      await new Promise(r => setTimeout(r, 70));
+    }
+    const goldenExportCheck = await cdp.evalExpr(`(() => {
+      const html = window.__gmShareUploads[0]?.data || '';
+      const m = html.match(/<script type="application\\/json" id="gfse-session-telemetry">([\\s\\S]*?)<\\/script>/);
+      const telemetry = m ? JSON.parse(m[1].replace(/<\\\\\\//g, '</').replace(/<\\\\!--/g, '<!--')) : null;
+      return {
+        hasAllowOnce: /allow once/i.test(html),
+        hasDontAllow: /don(?:'|&#39;)t allow/i.test(html),
+        elicitationCards: (html.match(/class="lmdx-elicitation-card"/g) || []).length,
+        sourceChips: (html.match(/class="source-chip"/g) || []).length,
+        timelineItems: (html.match(/class="lmdx-timeline-item"/g) || []).length,
+        telemetry: telemetry ? {
+          routeKind: telemetry.routeKind,
+          surfaceMode: telemetry.surfaceMode,
+          modelLabel: telemetry.modelLabel,
+          totalTurns: telemetry.stats?.totalTurns,
+          sparkTurn: telemetry.turns?.[3] ? {
+            thoughtsStepCount: telemetry.turns[3].thoughtsStepCount,
+            toolStepCount: telemetry.turns[3].toolStepCount,
+            thoughtStepCount: telemetry.turns[3].thoughtStepCount,
+            estimatedToolRounds: telemetry.turns[3].estimatedToolRounds,
+            elicitations: telemetry.turns[3].elicitationLabels?.length || 0,
+          } : null,
+          stdThoughtTurnSteps: telemetry.turns?.[5]?.thoughtsStepCount || 0,
+        } : null,
+      };
+    })()`);
+    assertOk(
+      !goldenExportCheck.hasAllowOnce &&
+      !goldenExportCheck.hasDontAllow &&
+      goldenExportCheck.elicitationCards === 3 &&
+      goldenExportCheck.sourceChips === 2 &&
+      goldenExportCheck.timelineItems === 2 &&
+      goldenExportCheck.telemetry?.surfaceMode === 'task' &&
+      goldenExportCheck.telemetry?.modelLabel === 'Gemini Pro' &&
+      goldenExportCheck.telemetry?.totalTurns === 6 &&
+      goldenExportCheck.telemetry?.sparkTurn?.thoughtsStepCount === 4 &&
+      goldenExportCheck.telemetry?.sparkTurn?.toolStepCount === 2 &&
+      goldenExportCheck.telemetry?.sparkTurn?.thoughtStepCount === 1 &&
+      goldenExportCheck.telemetry?.sparkTurn?.estimatedToolRounds === 1 &&
+      goldenExportCheck.telemetry?.sparkTurn?.elicitations === 3 &&
+      goldenExportCheck.telemetry?.stdThoughtTurnSteps === 1,
+      `Golden-DOM exported HTML/telemetry mismatch: ${JSON.stringify(goldenExportCheck)}`
+    );
+    await cdp.pressKey('Escape');
+    assertOk(runtimeExceptions.length === goldenExcStart, `Golden-DOM replay threw uncaught exceptions: ${runtimeExceptions.slice(goldenExcStart).join(' ; ')}`);
+    assertOk(runtimeExceptions.length === 0, `Uncaught runtime exceptions during UI gate audit: ${runtimeExceptions.join(' ; ')}`);
+
     console.log(
       `[UI GATES PASS] Gates 1-6 verified across 1280x900 + 390x844 | ` +
-      `toolbar(${toolbarDesk.btnCount} btns, 0 title=, coarse=${toolbarMob.coarse}) | ` +
-      `mv3(mounted=true, popup=ok, perm=granted) | archive(105 turns, 0 overflow, print=ok)`
+      `toolbar(${toolbarDesk.btnCount} btns, 0 title=, coarse=${toolbarMob.coarse}, F-01=ok) | ` +
+      `mv3(mounted=true, invalidPill=ok, popup=ok, perm=granted) | archive(105 turns, 0 overflow, sandboxCsp=null-origin-ok) | goldenDom(6t, spark=4, elicit=3)`
     );
   } finally {
     if (cdp) cdp.close();

@@ -4,7 +4,7 @@
 
   const UI_ID = 'vm-gemini-full-export-bar';
   const MODAL_HOST_ID = 'vm-gemini-share-preview-host';
-  const EXPORTER_VERSION = '1.8.1';
+  const EXPORTER_VERSION = '1.8.2';
   const SCHEMA_VERSION = '1.5';
   const STORAGE_COLLAPSED_KEY = 'vm_gemini_full_export_collapsed';
   const STORAGE_HIDDEN_KEY = 'vm_gemini_full_export_hidden_v1';

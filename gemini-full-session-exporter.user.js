@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Gemini Full Session Exporter (HTML / PDF / JSON + Clean-Room Handoff)
 // @namespace    local.gemini.full.exporter
-// @version      1.8.1
+// @version      1.8.2
 // @description  Export full Gemini sessions as dark-first offline HTML, low-density PDF, JSON, or a 1-click hosted Share Link (BYO endpoint) with Privacy Scrub, plus a live session-depth meter and 1-click Clean-Room Handoff launcher.
 // @author       FearTheReaper
 // @license      MIT
@@ -241,7 +241,7 @@
 
   const UI_ID = 'vm-gemini-full-export-bar';
   const MODAL_HOST_ID = 'vm-gemini-share-preview-host';
-  const EXPORTER_VERSION = '1.8.1';
+  const EXPORTER_VERSION = '1.8.2';
   const SCHEMA_VERSION = '1.5';
   const STORAGE_COLLAPSED_KEY = 'vm_gemini_full_export_collapsed';
   const STORAGE_HIDDEN_KEY = 'vm_gemini_full_export_hidden_v1';
@@ -566,6 +566,9 @@
       const tag = node.tagName.toLowerCase();
       if (skippedTags.has(tag)) return '';
       if (skipActionChrome && ACTION_CHROME_TAGS.has(tag)) return '';
+      if (skipActionChrome && (tag === 'button' || node.getAttribute('role') === 'button')) {
+        if (isToolApprovalLabel(extractCleanUiText(node))) return '';
+      }
 
       if ((!isRoot || !allowRootAriaHidden) && node.getAttribute('aria-hidden') === 'true') {
         return '';
@@ -613,6 +616,50 @@
     const raw = walk(root, true).replace(/\s+/g, ' ').trim();
     if (!raw || isIconLigatureText(raw)) return '';
     return raw;
+  }
+
+  function extractCleanTurnPlainText(root) {
+    if (!root) return '';
+    const skippedTags = new Set([
+      'script', 'style', 'noscript', 'template', 'svg',
+      'mat-icon', 'gem-icon', 'gem-icon-button', 'mat-ripple',
+      'mat-progress-spinner', 'mat-progress-bar',
+    ]);
+    const blockTags = new Set([
+      'p', 'div', 'pre', 'code-block', 'li', 'ul', 'ol', 'tr', 'table',
+      'blockquote', 'section', 'article', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+    ]);
+
+    function walk(node) {
+      if (!node) return '';
+      if (node.nodeType === Node.TEXT_NODE) return node.nodeValue || '';
+      if (node.nodeType !== Node.ELEMENT_NODE) return '';
+      if (node.id === UI_ID || node.id === MODAL_HOST_ID) return '';
+
+      const tag = node.tagName.toLowerCase();
+      if (tag === 'br') return '\n';
+      if (skippedTags.has(tag) || ACTION_CHROME_TAGS.has(tag)) return '';
+      if (node.getAttribute('aria-hidden') === 'true') return '';
+
+      const cls = typeof node.className === 'string' ? node.className : '';
+      if (ACTION_CHROME_CLASS_RE.test(cls)) return '';
+      if (/\b(cdk-visually-hidden|visually-hidden|sr-only|screen-reader-model-response-label|material-icons|material-symbols|google-symbols)\b/i.test(cls)) {
+        return '';
+      }
+      if ((tag === 'button' || node.getAttribute('role') === 'button') && isToolApprovalLabel(extractCleanUiText(node))) {
+        return '';
+      }
+      if (node.children && node.children.length === 0 && isIconLigatureText(node.textContent || '') && (/\bicon\b/i.test(cls) || tag === 'i')) {
+        return '';
+      }
+
+      const host = (node.shadowRoot && node.shadowRoot.childNodes.length > 0) ? node.shadowRoot : node;
+      let inner = '';
+      for (const ch of host.childNodes) inner += walk(ch);
+      return blockTags.has(tag) ? `\n${inner}\n` : inner;
+    }
+
+    return cleanText(walk(root));
   }
 
   function formatExportTimestamp(isoStr, { dateOnly = false } = {}) {
@@ -2549,7 +2596,7 @@
     const textParts = [];
     for (const t of targets) {
       const h = (await serializeNodeToHtml(t, rCtx)).trim();
-      const txt = cleanText(t.innerText || t.textContent || '');
+      const txt = extractCleanTurnPlainText(t);
       if (h) htmlParts.push(h);
       if (txt) textParts.push(txt);
     }

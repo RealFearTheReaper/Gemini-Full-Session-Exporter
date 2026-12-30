@@ -5,12 +5,14 @@
  *   2. Cold-Start Stranger hygiene scan (blocks personal paths/usernames/token literals)
  *   3. Unit tests (`node --test tests/exporter.test.mjs`)
  *   4. Headless Chrome CDP UI Gates 1-6 (`node tools/verify-ui-gates.mjs`)
+ *   5. Unmodified Chrome MV3 Unpacked Extension E2E (`node tools/verify-mv3-extension.mjs`)
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { findColdStartHygieneViolations } from './scrub-dom-fixture.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const REPO_DIR = path.resolve(path.dirname(__filename), '..');
@@ -45,33 +47,22 @@ function collectFiles(relPath, acc = []) {
 function runHygieneScan() {
   console.log('\n=== [VERIFY] Cold-Start Stranger hygiene scan ===');
   const targets = [
-    'src', 'tools', 'tests', '.github',
+    'src', 'tools', 'tests', 'tests/fixtures', '.github',
     'dist/chrome-mv3', 'gemini-full-session-exporter.user.js',
     'README.md', 'CHANGELOG.md', 'PRIVACY.md', 'CHROMEWEBSTORE.md',
   ];
-  const files = targets.flatMap(t => collectFiles(t));
-  const forbidden = [
-    { name: 'local Windows user path', re: new RegExp('[A-Za-z]:\\\\Users\\\\(?!\\[USER\\]|ExamplePerson|Alice)', 'i') },
-    { name: 'local Dev directory', re: new RegExp('C:\\\\' + 'Dev\\\\', 'i') },
-    { name: 'personal Drive folder', re: new RegExp('My' + ' Drive', 'i') },
-    { name: 'personal drop folder', re: new RegExp('_Gemini_' + 'Drop', 'i') },
-    { name: 'personal username', re: new RegExp('\\bka' + 'lgs\\b', 'i') },
-    { name: 'private Cloud Run URL', re: new RegExp('starforge-share[^\\s"\']*' + '\\.run\\.app', 'i') },
-    { name: 'internal telemetry db name', re: new RegExp('harness_' + 'telemetry', 'i') },
-    { name: 'literal GitHub token', re: new RegExp('\\bgh' + 'p_[A-Za-z0-9]{20,}\\b') },
-    { name: 'literal Google API key', re: new RegExp('\\bAI' + 'za[0-9A-Za-z\\-_]{30,}\\b') },
-    { name: 'literal AWS key', re: new RegExp('\\bAK' + 'IA[0-9A-Z]{16}\\b') },
-    { name: 'literal OpenAI key', re: new RegExp('\\bsk-[A-Za-z0-9\\-_]{20,}\\b') },
-  ];
+  const seen = new Set();
+  const files = [];
+  for (const f of targets.flatMap(t => collectFiles(t))) {
+    if (seen.has(f.rel)) continue;
+    seen.add(f.rel);
+    files.push(f);
+  }
   const violations = [];
   for (const f of files) {
     if (/\.(png|jpg|jpeg|webp|zip|ico)$/i.test(f.rel)) continue;
     const text = fs.readFileSync(f.full, 'utf8');
-    for (const rule of forbidden) {
-      if (rule.re.test(text)) {
-        violations.push(`${f.rel}: matched ${rule.name}`);
-      }
-    }
+    violations.push(...findColdStartHygieneViolations(text, f.rel));
   }
   if (violations.length > 0) {
     throw new Error(`[HYGIENE FAIL]\n- ${violations.join('\n- ')}`);
@@ -86,5 +77,6 @@ if (!skipUi) {
   const uiArgs = ['tools/verify-ui-gates.mjs'];
   if (outDir) uiArgs.push('--out-dir', outDir);
   runStep('Chrome CDP UI Gates 1-6', uiArgs);
+  runStep('Chrome MV3 Unpacked Extension E2E', ['tools/verify-mv3-extension.mjs']);
 }
 console.log('\n[VERIFY PASS] All checks passed.');

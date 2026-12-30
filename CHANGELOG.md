@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented in this file.
 
+## [v1.8.2] - 2026-12-30
+
+### Added
+- Standalone zero-dependency Chrome MV3 unpacked extension E2E verifier (`tools/verify-mv3-extension.mjs`, run automatically by `node tools/verify.mjs`) verifying unmodified `dist/chrome-mv3` auto-injection under `require-trusted-types-for 'script'`, live `popup.html` `GFSE_PING` turn/character metrics, `chrome.storage.local` + `chrome.storage.onChanged` Privacy Scrub synchronization, `service-worker.js` dynamic host-permission gating on `POST /api/share`, and `chrome.commands` (`toggle-toolbar`) routing across Chrome 137-159+ (`Extensions.loadUnpacked` debugging pipes) and Chromium (`--load-extension`).
+- Maintainer-only Privacy-Scrubbed Golden-DOM Fixture Harvester (`tools/scrub-dom-fixture.mjs`) and committed Angular/Closure Task-turn fixture (`tests/fixtures/real-dom/gemini-angular-task-turn.html`) preserving 100% of custom elements, `_ngcontent-*`/`_nghost-*` tokens, `jsname`, `role`, `aria-*`, and `data-test-id` attributes while replacing all prose, code, URLs, scripts, and media with deterministic idempotent synthetic tokens and `1x1` neutral SVG data URIs.
+- Automated UI gates in `tools/verify-ui-gates.mjs` covering 2-tab cross-window native `StorageEvent` stale-version reload prompts, MV3 context-invalidation **Reload Tab** prompts, opaque-origin (`window.origin === 'null'`) hosted-share `Content-Security-Policy: sandbox` archive serving (`/archive-sandboxed.html`) with native `window.print()` blocking and `#printNotice` fallback, Share Preview default-collapsed thinking and `.spm-body` capture-phase scroll tooltip dismissal, and Trusted-Types Golden-DOM replay.
+
+### Changed
+- Consolidated Cold-Start Stranger hygiene rules between `tools/verify.mjs` and `tools/scrub-dom-fixture.mjs`, adding `tests/fixtures` to the repository hygiene scan and expanding `tests/exporter.test.mjs` with fixture scrubber idempotency and opaque-origin archive runtime regression tests.
+
+### Fixed
+- Fixed `extractModelTurn` plain-text extraction (`extractCleanTurnPlainText`) so remote-tool approval buttons (`Don't allow`, `Allow once`, `Allow for this chat`), Material icon ligatures, and inline `<style>` blocks inside `<message-content>` no longer leak into exported HTML `.turn-preview` summaries or JSON `plainText`.
+- Added `chrome.storage.onChanged` synchronization in `src/mv3-popup.js` so an open extension popup stays in sync when **Privacy Scrub** or **Share Expiry** changes from the floating toolbar or background storage.
+
 ## [v1.8.1] - 2026-12-30
 
 ### Added

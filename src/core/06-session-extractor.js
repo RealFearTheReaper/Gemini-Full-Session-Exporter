@@ -442,7 +442,7 @@
     const textParts = [];
     for (const t of targets) {
       const h = (await serializeNodeToHtml(t, rCtx)).trim();
-      const txt = cleanText(t.innerText || t.textContent || '');
+      const txt = extractCleanTurnPlainText(t);
       if (h) htmlParts.push(h);
       if (txt) textParts.push(txt);
     }

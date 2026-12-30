@@ -376,6 +376,25 @@
     }
   });
 
+  if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.onChanged) {
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName !== 'local') return;
+      if (changes[STORAGE_PREFS_KEY]?.newValue) {
+        try {
+          const parsed = typeof changes[STORAGE_PREFS_KEY].newValue === 'string'
+            ? JSON.parse(changes[STORAGE_PREFS_KEY].newValue)
+            : changes[STORAGE_PREFS_KEY].newValue;
+          currentPrefs = { ...currentPrefs, ...parsed };
+          syncCleanUi();
+        } catch { /* ignore */ }
+      }
+      if (changes[SHARE_TTL_KEY]?.newValue !== undefined) {
+        currentTtlDays = normalizeTtl(changes[SHARE_TTL_KEY].newValue);
+        syncTtlUi();
+      }
+    });
+  }
+
   loadSavedState();
   probeActiveTab();
 })();

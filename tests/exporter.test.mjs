@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { assembleAll, readVersions } from '../tools/build.mjs';
 import { readZipEntries } from '../tools/zip-writer.mjs';
+import { scrubGeminiDomFixture, NEUTRAL_1X1_SVG_DATA_URI, findColdStartHygieneViolations } from '../tools/scrub-dom-fixture.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const REPO_DIR = path.resolve(path.dirname(__filename), '..');
@@ -1180,6 +1181,14 @@ test('F-03: tool-approval buttons are excluded from elicitations and paired turn
   assert.ok(!html.includes('Allow for this chat'), 'dead approval buttons must be stripped');
   assert.ok(!html.includes("Don't allow"), 'dead approval buttons must be stripped');
 
+  // Also verify extractSessionData strips tool-approval button labels from model turn plainText / .turn-preview
+  h._setDocRoot(makeMockEl('main', {}, [
+    makeMockEl('model-response', {}, [makeMockEl('message-content', {}, [approvalCard])]),
+  ]));
+  const extractedApproval = await h.extractSessionData(() => {});
+  assert.equal(extractedApproval.turns[0].plainText, 'Let Gemini run this task on a remote computer with network access?');
+  assert.ok(!extractedApproval.turns[0].plainText.includes('Allow once'));
+
   const turns = [
     { role: 'user', plainText: 'Build the archive.', html: '<p>Build the archive.</p>', images: [], files: [] },
     { role: 'model', plainText: 'Let Gemini run this task on a remote computer with network access?', html: '<p>Let Gemini run this task on a remote computer with network access?</p>', images: [], files: [] },
@@ -1250,4 +1259,196 @@ test('F-01: compareSemver and syncActiveVersionStamp detect stale older closures
   const stale = h.syncActiveVersionStamp();
   assert.equal(stale.stale, true);
   assert.equal(stale.latestVersion, '1.9.0');
+});
+
+test('scrubGeminiDomFixture strips PII/secrets/URLs/scripts, preserves Angular/Closure structural tokens, and is strictly idempotent', () => {
+  const fakeGh = 'gh' + 'p_' + 'x9K2mP7qR4tW8nB3vC6zL1jH5yT0';
+  const fakeG = 'AI' + 'za' + 'SyDummyKey1234567890abcdefghijKLMN';
+  const fakeWinPath = 'C:\\' + 'Users\\' + 'PrivatePerson\\Secrets\\notes.md';
+  const rawHtml = [
+    '<!-- internal debug comment for alice.secret@corp.example.org -->',
+    '<div _nghost-ng-c101="" class="conversation-root" data-conversation-id="c_987654321secret">',
+    '  <script nonce="abc">window.WIZ_global_data = {"email":"alice.secret@corp.example.org","tok":"' + fakeGh + '"};</script>',
+    '  <style _ngcontent-ng-c101="">/* secret comment */ .hero { background-image: url("https://private.example.org/u/alice.png"); }</style>',
+    '  <user-query _ngcontent-ng-c101="" _nghost-ng-c202="" jsname="r4nke" onclick="alert(1)">',
+    '    <div _ngcontent-ng-c202="" class="query-text"><p>Check ' + fakeWinPath + ' and key ' + fakeG + ' for alice.secret@corp.example.org</p></div>',
+    '  </user-query>',
+    '  <model-response _ngcontent-ng-c101="" _nghost-ng-c303="">',
+    '    <spark-thinking-steps _ngcontent-ng-c303=""><div class="thinking-header clickable" role="button" tabindex="0" aria-expanded="true" aria-label="Completed 9 steps">Completed 9 steps</div></spark-thinking-steps>',
+    '    <message-content _ngcontent-ng-c303="">',
+    '      <p>Term <button class="expansion-btn" data-definition="Private cluster owned by alice.secret@corp.example.org">neocloud<span class="q-badge">?</span><mat-icon>help_outline</mat-icon></button> <source-footnote><button aria-label="View sources">InternalCorpWiki + 4<mat-icon>link</mat-icon></button></source-footnote></p>',
+    '      <figure><img src="https://lh3.googleusercontent.com/private-photo-id" srcset="https://lh3.googleusercontent.com/private-2x 2x" alt="Alice private server room, AI generated"><figcaption>Alice private server room. Source: <a href="https://intranet.corp.example.org/doc/42">Intranet</a></figcaption></figure>',
+    '      <pre><code class="language-js">const apiKey = "' + fakeG + '";\nconst userDir = "/home/alicedev/.ssh/id_rsa";</code></pre>',
+    '      <elicitations class="lm-enabled"><button class="elicitation-item lm-enabled" data-test-id="elicitation-cta">Inspect Alice production cluster logs</button><button class="elicitation-item lm-enabled">Rotate corp credentials</button></elicitations>',
+    '    </message-content>',
+    '  </model-response>',
+    '</div>',
+  ].join('\n');
+
+  const once = scrubGeminiDomFixture(rawHtml);
+  const twice = scrubGeminiDomFixture(once);
+
+  assert.equal(twice, once, 'scrubGeminiDomFixture must be strictly idempotent on repeated passes');
+  assert.deepEqual(findColdStartHygieneViolations(once, 'test'), []);
+
+  // Verify 0 leaked secrets, emails, paths, hostnames, comments, or inline handlers
+  for (const forbidden of [
+    'alice.secret', 'corp.example.org', 'PrivatePerson', 'alicedev', 'id_rsa',
+    'c_987654321secret', 'WIZ_global_data', 'private-photo-id', 'InternalCorpWiki',
+    'intranet.corp', 'onclick=', '<!--', fakeGh, fakeG,
+  ]) {
+    assert.ok(!once.includes(forbidden), `Scrubbed fixture leaked "${forbidden}"`);
+  }
+
+  // Verify 100% preservation of Angular/Closure structural attributes, custom elements, roles, and neutral 1x1 SVG
+  for (const preserved of [
+    '_nghost-ng-c101=""', '_ngcontent-ng-c202=""', '_nghost-ng-c303=""',
+    'jsname="r4nke"', 'role="button"', 'tabindex="0"', 'aria-expanded="true"',
+    'data-test-id="elicitation-cta"', 'class="elicitation-item lm-enabled"',
+    '<user-query', '<model-response', '<spark-thinking-steps', '<source-footnote>', '<elicitations',
+    'help_outline', 'Reference Source + 2', ', AI generated"', NEUTRAL_1X1_SVG_DATA_URI,
+  ]) {
+    assert.ok(once.includes(preserved), `Scrubbed fixture lost structural token "${preserved}"`);
+  }
+
+  // Verify committed Golden-DOM fixture exists, passes hygiene, and is idempotent
+  const committedPath = path.join(REPO_DIR, 'tests', 'fixtures', 'real-dom', 'gemini-angular-task-turn.html');
+  const committedHtml = fs.readFileSync(committedPath, 'utf8');
+  assert.deepEqual(findColdStartHygieneViolations(committedHtml, 'gemini-angular-task-turn.html'), []);
+  assert.equal(scrubGeminiDomFixture(committedHtml).trim(), committedHtml.trim(), 'Committed Golden-DOM fixture must be idempotent under scrubGeminiDomFixture');
+});
+
+test('F-02: standalone archive runtime script tolerates opaque null origin SecurityError on storage/clipboard and reveals #printNotice', async () => {
+  const archiveSrc = fs.readFileSync(path.join(REPO_DIR, 'src/core/08-archive-script.js'), 'utf8');
+  const getScript = vm.runInNewContext(`(() => { ${archiveSrc}\n return getStandaloneArchiveScript; })()`, {});
+  const runtimeCode = getScript();
+
+  const listeners = new Map();
+  const winListeners = new Map();
+  const makeBtn = (id, text = '') => {
+    const btnListeners = new Map();
+    const attrs = new Map();
+    const classes = new Set();
+    return {
+      id,
+      textContent: text,
+      hidden: id === 'printNotice',
+      value: '',
+      style: {},
+      dataset: {},
+      classList: {
+        add: c => classes.add(c),
+        remove: c => classes.delete(c),
+        toggle: (c, force) => {
+          const next = force === undefined ? !classes.has(c) : Boolean(force);
+          if (next) classes.add(c); else classes.delete(c);
+          return next;
+        },
+        contains: c => classes.has(c),
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: k => attrs.has(k) ? attrs.get(k) : null,
+      removeAttribute: k => attrs.delete(k),
+      addEventListener: (ev, fn) => {
+        if (!btnListeners.has(ev)) btnListeners.set(ev, []);
+        btnListeners.get(ev).push(fn);
+      },
+      click() {
+        for (const fn of (btnListeners.get('click') || [])) fn({ target: this, preventDefault() {} });
+      },
+      focus() {},
+      select() {},
+      remove() {},
+      appendChild() {},
+      getBoundingClientRect: () => ({ top: 10, bottom: 40, left: 10, right: 90, width: 80, height: 30 }),
+    };
+  };
+
+  const els = {
+    themeBtn: makeBtn('themeBtn', 'Light'),
+    toggleCardsBtn: makeBtn('toggleCardsBtn', 'Collapse Cards'),
+    toggleThoughtsBtn: makeBtn('toggleThoughtsBtn', 'Expand Thinking'),
+    toggleTocBtn: makeBtn('toggleTocBtn', 'Index'),
+    printBtn: makeBtn('printBtn', 'Print / PDF'),
+    printNotice: makeBtn('printNotice', ''),
+    printNoticeClose: makeBtn('printNoticeClose', 'Dismiss'),
+    searchInput: makeBtn('searchInput', ''),
+    filterStatus: makeBtn('filterStatus', ''),
+    emptyFilter: makeBtn('emptyFilter', ''),
+    emptyFilterMsg: makeBtn('emptyFilterMsg', ''),
+    clearFilterBtn: makeBtn('clearFilterBtn', 'Clear'),
+    shell: makeBtn('shell', ''),
+    lightbox: makeBtn('lightbox', ''),
+    lightboxImg: makeBtn('lightboxImg', ''),
+    lightboxClose: makeBtn('lightboxClose', 'Close'),
+    uiTooltip: makeBtn('uiTooltip', ''),
+  };
+  const htmlAttrs = new Map([['data-theme', 'dark']]);
+  let pendingTimeoutFn = null;
+  let execCopyCalls = 0;
+
+  const throwSecurityError = () => {
+    const err = new Error('The document is sandboxed and lacks the allow-same-origin flag.');
+    err.name = 'SecurityError';
+    throw err;
+  };
+
+  const sandboxCtx = {
+    Date, Math, String, Boolean, Array, Object, Promise,
+    setTimeout: fn => { pendingTimeoutFn = fn; return 1; },
+    clearTimeout: () => {},
+    navigator: {
+      clipboard: { writeText: async () => throwSecurityError() },
+    },
+    window: {
+      origin: 'null',
+      innerWidth: 1280,
+      innerHeight: 900,
+      addEventListener: (ev, fn) => {
+        if (!winListeners.has(ev)) winListeners.set(ev, []);
+        winListeners.get(ev).push(fn);
+      },
+      removeEventListener: () => {},
+      matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+      print: () => { /* blocked silently by Chromium sandbox without allow-modals */ },
+    },
+    document: {
+      documentElement: {
+        getAttribute: k => htmlAttrs.get(k) || null,
+        setAttribute: (k, v) => htmlAttrs.set(k, String(v)),
+      },
+      body: { appendChild() {} },
+      getElementById: id => els[id] || null,
+      querySelectorAll: () => [],
+      createElement: () => makeBtn('temp'),
+      execCommand: cmd => { if (cmd === 'copy') { execCopyCalls++; return true; } return false; },
+      addEventListener: (ev, fn) => {
+        if (!listeners.has(ev)) listeners.set(ev, []);
+        listeners.get(ev).push(fn);
+      },
+    },
+  };
+  Object.defineProperty(sandboxCtx, 'localStorage', { get: throwSecurityError });
+
+  // Boot under opaque null origin must throw 0 uncaught SecurityErrors
+  vm.runInNewContext(runtimeCode, sandboxCtx, { filename: '08-archive-script-sandbox.js' });
+
+  // Theme toggle works in-memory despite localStorage SecurityError
+  els.themeBtn.click();
+  assert.equal(htmlAttrs.get('data-theme'), 'light');
+
+  // Copy click falls back cleanly to execCommand('copy') when navigator.clipboard rejects
+  const copyBtn = makeBtn('copyCode', 'Copy');
+  copyBtn.closest = sel => sel === '[data-copy-code]' ? copyBtn : (sel === '.code-card' ? { querySelector: () => ({ textContent: 'const ok = 1;' }) } : null);
+  for (const fn of (listeners.get('click') || [])) {
+    await fn({ target: copyBtn });
+  }
+  assert.equal(execCopyCalls, 1);
+  assert.equal(copyBtn.textContent, 'Copied');
+
+  // Print click reveals #printNotice when sandbox suppresses beforeprint
+  assert.equal(els.printNotice.hidden, true);
+  els.printBtn.click();
+  if (pendingTimeoutFn) pendingTimeoutFn();
+  assert.equal(els.printNotice.hidden, false);
 });
